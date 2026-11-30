@@ -41,7 +41,7 @@ function topbar(base: string) {
   <span class="topbar-title" aria-hidden="true"></span>
   <div class="topbar-actions">
     <button class="search-btn" type="button" data-search-open><svg viewBox="0 0 24 24" width="16" height="16"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>搜索课程</span><kbd>⌘K</kbd></button>
-    <a class="top-link" href="${base}interview.html">面试题库</a>
+    <a class="top-link" href="${base}interview.html">常见问题</a>
     <a class="top-link" href="${base}sources.html">源码索引</a>
     <a class="top-link" href="${base}map.html">源码导图</a>
     <button class="icon-btn theme-toggle" type="button" aria-label="切换深色模式"><svg class="sun" viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="4.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><svg class="moon" viewBox="0 0 24 24" width="18" height="18"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>
@@ -104,8 +104,7 @@ export function layout(meta: PageMeta, content: string) {
   <a class="edit-page" href="${REPO}/blob/main/course/${chapter.slug}.md" target="_blank" rel="noopener" title="在 GitHub 上查看本章源文件" aria-label="在 GitHub 上查看本章源文件"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
   <h1><span class="h1-num">${chapter.n}</span>${esc(chapter.title)}</h1>
   <p class="lede">${esc(chapter.summary)}</p>
-  ${fm.motto ? `<p class="motto">${esc(String(fm.motto))}</p>` : ''}
-  ${learn.length ? `<div class="objectives"><p class="objectives-title">本章目标</p><ul>${learn.map(l => `<li>${esc(l)}</li>`).join('')}</ul>${fm.build ? `<p class="objectives-build"><span>动手产出</span>${esc(String(fm.build))}</p>` : ''}</div>` : ''}
+  ${learn.length ? `<div class="objectives"><p class="objectives-title">本章读什么</p><ul>${learn.map(l => `<li>${esc(l)}</li>`).join('')}</ul></div>` : ''}
   ${metaLine ? `<p class="chapter-meta">${metaLine}</p>` : ''}
 </header>
 <div class="prose">
@@ -118,7 +117,6 @@ ${pager}
 
 export function homePage() {
   const total = chapters.length;
-  const done = chapters.filter(c => c.status === 'ready').length;
   const roadmap = parts.map(part => `<section class="road-part">
     <h3>${esc(part.title)}<small>${esc(part.subtitle)}</small></h3>
     <ol>${part.chapters.map(c => {
@@ -131,43 +129,40 @@ export function homePage() {
   const main = `<div class="home">
 <section class="hero">
   <div class="hero-copy">
-    <p class="eyebrow">Agent 工程课<span>·</span>基于 Pi ${PI.version}</p>
-    <h1>读懂一个生产级的 Coding Agent<br><span class="hero-sub">再亲手搭一个自己的</span></h1>
-    <p class="hero-lead">读代码、改文件、跑命令——Coding Agent 的每一个机制，在代码里是怎么做出来的？每章拆开 Pi 的一个：设计、源码、实验，看生产级的实现和它背后的取舍；Pi 没有内置的能力，我们写扩展补上。章末是实战：把读懂的机制用几十行代码加进你自己的 Agent，学完全课，mox 也就搭完了。</p>
+    <p class="eyebrow">Pi 源码导读<span>·</span>${PI.version}</p>
+    <h1>一次提问，<br><span class="hero-sub">Pi 怎样读到你的代码？</span></h1>
+    <p class="hero-lead">从模型请求读取 README 开始，看 Pi 怎样打开文件、把结果交回模型，再把对话写进会话。每一步都能点进对应版本的源码。</p>
     <div class="hero-actions">
-      <a class="btn primary" href="chapters/00-course-map.html">开始学习</a>
-      <a class="btn-link" href="chapters/01-from-api-to-agent.html">从第一个 Agent 读起 →</a>
+      <a class="btn primary" href="chapters/01-from-api-to-agent.html">从第一次工具调用读起</a>
+      <a class="btn-link" href="chapters/00-course-map.html">先看课程地图 →</a>
     </div>
   </div>
-  <figure class="hero-art"><img src="assets/mox-illustrations/mox-learning-path.png" alt="Mox 沿着模型、上下文、工具、循环、源码一路学习"></figure>
+  <figure class="hero-art"><img src="assets/course/ch01-harness.png" alt="模型发出工具请求，运行 Pi 的程序读取本地文件"></figure>
 </section>
 
-<section class="pillars">
-  <article><span class="pillar-num">01</span><h3>读生产源码</h3><p>每章拆开 Pi 的一个机制：设计、源码逐段讲解、实验。摘录在构建时从固定提交读取，行号自动校验。</p></article>
-  <article><span class="pillar-num">02</span><h3>章末实战</h3><p>把读懂的机制亲手加进你自己的 Agent。学完全课，<a href="https://github.com/Jialei-03/Mox-agent">mox</a> 也就一块块搭完了，实验没有 API Key 也能离线运行。</p></article>
-  <article><span class="pillar-num">03</span><h3>写扩展补齐</h3><p>权限、Hooks、记忆、子 Agent——Pi 没有内置的，我们自己写。</p></article>
-  <article><span class="pillar-num">04</span><h3>讲得出取舍</h3><p>每章附面试题和回答要点，汇总在<a href="interview.html">面试题库</a>。</p></article>
-</section>
-
-<section class="quickstart">
-  <h2>五分钟跑起来</h2>
-  <p>需要 Node.js 22.19 以上。课程实验使用脚本模型，离线、免费；接上任意 OpenAI 兼容的模型，mox 就是一个能用的命令行 Agent。</p>
-  <pre><code>git clone --recurse-submodules ${REPO}.git
-cd learn-pi-agent &amp;&amp; npm install
-node labs/ch00/check-env.ts          # 检查环境
-
-export MOX_BASE_URL=https://api.minimaxi.com/v1
-export MOX_API_KEY=你的 Key
-export MOX_MODEL=MiniMax-M3.1-Flash
-node mox/src/cli.ts                  # 开始和 mox 对话</code></pre>
+<section class="pillars" aria-label="按问题找章节">
+  <article><h3><a href="chapters/02-model-protocol.html">工具调用 ID 从哪来？</a></h3><p>对照 MiniMax 录制，找到响应里的 id，再看下一次请求怎样带回它。</p></article>
+  <article><h3><a href="chapters/07-sessions.html">重新打开时怎样续聊？</a></h3><p>沿着会话树的父节点回溯，找出当前分支究竟保留了哪些消息。</p></article>
+  <article><h3><a href="chapters/12-mcp.html">外部工具怎样接进来？</a></h3><p>从 MCP 扩展发现工具，追到远端执行，再回到同一个工具循环。</p></article>
+  <article><h3><a href="chapters/19-sdk-rpc.html">Python 怎样控制 Pi？</a></h3><p>看独立进程怎样通过标准输入输出发送命令、接收回执与运行事件。</p></article>
 </section>
 
 <section class="roadmap">
-  <div class="roadmap-head"><h2>课程路线</h2><p>${total} 章 · 标“扩展”的是 Pi 未内置、由我们补齐的能力</p></div>
+  <div class="roadmap-head"><h2>课程目录</h2><p>${total} 章 · 第 0 章到第 21 章。标有“扩展”的章节也会读到扩展 API 和具体实现。</p></div>
   ${roadmap}
 </section>
 </div>`;
-  return head('Learn Pi Agent · 读懂生产级 Coding Agent', '读懂 Pi 的源码，补齐扩展能力，再在每章末尾亲手搭出自己的 Agent。', '') + shell('', undefined, main, '', true);
+  return head('Learn Pi Agent · 读懂生产级 Coding Agent', '沿着一次工具调用，读懂 Pi 的模型协议、循环、工具、会话和扩展。', '') + shell('', undefined, main, '', true);
+}
+
+// 同一份回答也出现在根目录的汇总页，保留它在原章节中的链接目标。
+function faqLinks(answer: string, slug: string) {
+  return answer.replace(/href="([^"]*)"/g, (original, href: string) => {
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) return original;
+    const url = new URL(href, `https://course.invalid/chapters/${slug}.html`);
+    const path = url.pathname.slice(1).replace(/^(chapters\/\d{2}-[a-z0-9-]+)\.md$/, '$1.html');
+    return `href="${path}${url.search}${url.hash}"`;
+  });
 }
 
 export function interviewPage(items: { chapter: string; title: string; question: string; answer: string }[]) {
@@ -175,10 +170,10 @@ export function interviewPage(items: { chapter: string; title: string; question:
   for (const item of items) byChapter.set(item.chapter, [...(byChapter.get(item.chapter) ?? []), item]);
   const sections = [...byChapter.entries()].map(([slug, list]) => {
     const c = chapters.find(ch => ch.slug === slug)!;
-    return `<section class="iv-group"><h2 id="${slug}"><span class="h-num">${num(c.n)}</span>${esc(c.title)}</h2>${list.map(i => `<details class="interview"><summary><span class="iv-q">${esc(i.question)}</span></summary><div class="iv-a">${i.answer}</div></details>`).join('')}<p class="iv-back"><a href="chapters/${slug}.html">回到第 ${c.n} 章 →</a></p></section>`;
+    return `<section class="iv-group"><h2 id="${slug}"><span class="h-num">${num(c.n)}</span>${esc(c.title)}</h2>${list.map(i => `<details class="interview"><summary><span class="iv-q">${esc(i.question)}</span></summary><div class="iv-a">${faqLinks(i.answer, slug)}</div></details>`).join('')}<p class="iv-back"><a href="chapters/${slug}.html">回到第 ${c.n} 章 →</a></p></section>`;
   }).join('');
-  const main = `<article class="chapter plain-page"><header class="chapter-head"><p class="eyebrow">汇总</p><h1>面试题库</h1><p class="lede">每章末尾的面试题都汇总在这里，共 ${items.length} 道。先自己回答，再展开对照要点。要点不是标准答案，而是“回答里应该出现的关键判断”。</p></header><div class="prose">${sections}</div></article>`;
-  return head('面试题库 · Learn Pi Agent', 'Agent 工程面试题与回答要点', '') + shell('', undefined, main);
+  const main = `<article class="chapter plain-page"><header class="chapter-head"><p class="eyebrow">汇总</p><h1>常见问题</h1><p class="lede">${items.length} 个问题按章节排列。展开可看解释，回到原章可对照完整的源码和调用过程。</p></header><div class="prose">${sections}</div></article>`;
+  return head('常见问题 · Learn Pi Agent', 'Pi 源码阅读中的常见问题与解释', '') + shell('', undefined, main);
 }
 
 export function mapPage(content: string) {
@@ -190,8 +185,11 @@ export function sourceIndexPage(citations: { chapter: string; title: string; fil
   const byFile = new Map<string, typeof citations>();
   for (const c of citations) byFile.set(c.file, [...(byFile.get(c.file) ?? []), c]);
   const rows = [...byFile.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([file, list]) => {
-    const pkg = file.split('/')[1];
-    return `<tr><td><span class="pkg">${esc(pkg)}</span><code>${esc(file.split('/').slice(2).join('/'))}</code></td><td>${list.map(c => `<a href="${c.url}" target="_blank" rel="noopener">L${c.start}${c.end > c.start ? '–' + c.end : ''}</a>`).join(' ')}</td><td>${[...new Set(list.map(c => c.chapter))].map(slug => { const ch = chapters.find(x => x.slug === slug)!; return `<a href="chapters/${slug}.html">${num(ch.n)}</a>`; }).join(' ')}</td></tr>`;
+    const parts = file.split('/');
+    const inPackage = parts[0] === 'packages' && parts.length > 2;
+    const group = inPackage ? parts[1] : '仓库';
+    const path = inPackage ? parts.slice(2).join('/') : file;
+    return `<tr><td><span class="pkg">${esc(group)}</span><code>${esc(path)}</code></td><td>${list.map(c => `<a href="${c.url}" target="_blank" rel="noopener">L${c.start}${c.end > c.start ? '–' + c.end : ''}</a>`).join(' ')}</td><td>${[...new Set(list.map(c => c.chapter))].map(slug => { const ch = chapters.find(x => x.slug === slug)!; return `<a href="chapters/${slug}.html">${num(ch.n)}</a>`; }).join(' ')}</td></tr>`;
   }).join('');
   const main = `<article class="chapter plain-page"><header class="chapter-head"><p class="eyebrow">汇总</p><h1>源码索引</h1><p class="lede">课程引用过的 Pi 源码，按文件排列。所有链接都指向固定提交 <a href="${PI.repo}/tree/${PI.commit}" target="_blank" rel="noopener">${PI.version} · ${PI.commit.slice(0, 7)}</a>，行号在每次构建时校验。</p></header><div class="prose"><div class="table-wrap"><table class="source-table"><thead><tr><th>文件</th><th>摘录位置</th><th>章节</th></tr></thead><tbody>${rows}</tbody></table></div></div></article>`;
   return head('源码索引 · Learn Pi Agent', 'Pi 源码索引', '') + shell('', undefined, main);

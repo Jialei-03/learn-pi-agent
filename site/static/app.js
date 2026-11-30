@@ -3,6 +3,47 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const base = new URL('.', import.meta.url).href.replace(/static\/$/, '');
 
+// 旧版把整本教程放在首页，用 #/<slug> 切章。新版正文和附录各有各的 URL。
+const homePath = new URL(base).pathname;
+if (location.pathname === homePath || location.pathname === homePath + 'index.html') {
+  const archive = 'https://github.com/Jialei-03/learn-pi-agent/blob/3674d4383cc54f9c892596f00a2ada41856f0dc5/';
+  const routes = {
+    '00-course-structure': 'chapters/00-course-map.html',
+    '00-source-learning-path': 'chapters/00-course-map.html',
+    '01-from-llm-to-agent': 'chapters/01-from-api-to-agent.html',
+    '02-model-api-and-message-protocols': 'chapters/02-model-protocol.html',
+    '03-agent-loop-state-machine-and-stopping': 'chapters/03-agent-loop.html',
+    '04-tools-and-function-calling': 'chapters/04-tool-system.html',
+    '05-context-engineering-and-structured-output': 'chapters/06-context-assembly.html',
+    '06-session-memory-retrieval-and-compaction': 'chapters/08-compaction.html',
+    '07-mcp-protocol-and-pi-integration': 'chapters/12-mcp.html',
+    '08-skills-and-prompt-templates': 'chapters/11-skills.html',
+    '09-extensions-plugins-and-packages': 'chapters/09-extensions.html',
+    '10-workflow-vs-agent': archive + 'docs/10-workflow-vs-agent.md',
+    '11-workflow-patterns': archive + 'docs/11-workflow-patterns.md',
+    '12-planning-and-reasoning-patterns': 'chapters/16-plan-todo-checkpoint.html',
+    '13-agent-sdk-and-app-integration': 'chapters/19-sdk-rpc.html',
+    '14-multi-agent-and-a2a': 'chapters/17-subagents.html',
+    '15-sandbox-code-agent-and-computer-use': 'chapters/15-sandbox.html',
+    '16-durable-execution-and-human-in-the-loop': 'chapters/18-long-running.html',
+    '17-security-guardrails-and-governance': 'chapters/14-permissions.html',
+    '18-observability-evaluation-and-harness-engineering': 'chapters/20-evals.html',
+    glossary: archive + 'references/glossary.md',
+    'mox-ip': archive + 'references/mox-ip.md',
+    'open-source-agent-reading': archive + 'references/open-source-agent-reading.md',
+    papers: archive + 'references/papers.md',
+    'source-map': 'map.html',
+    'version-baseline': 'sources.html',
+  };
+  const openOldBookmark = () => {
+    // 小节经过重写，旧版的 ?section=… 书签从对应章节开头读起。
+    const match = /^#\/([a-z0-9-]+)(?:\?section=[^&#]*)?$/.exec(location.hash);
+    if (match && Object.hasOwn(routes, match[1])) location.replace(new URL(routes[match[1]], base).href);
+  };
+  openOldBookmark();
+  addEventListener('hashchange', openOldBookmark);
+}
+
 // ── 主题 ───────────────────────────────────────
 $('.theme-toggle')?.addEventListener('click', () => {
   const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
@@ -109,18 +150,20 @@ if (dialog) {
 // ── 消息回放 ───────────────────────────────────
 // 数据格式：{ title, subtitle, steps: [{ kind, label, explain, messages: [...], fresh: [索引], wire? }] }
 const ICON = { request: '→', response: '←', tool: '⚙', end: '■' };
-const ROLE = { system: 'system', user: 'user', assistant: 'assistant', toolResult: 'toolResult' };
 function msgHtml(m, isNew) {
-  const text = m.text ? `<div class="tp-text${m.text.length > 220 ? ' clip' : ''}">${escapeHtml(m.text)}</div>` : '';
-  const calls = (m.calls ?? []).map(c => `<div class="tp-call">toolCall <b>${escapeHtml(c.name)}</b>${escapeHtml(JSON.stringify(c.args))}</div>`).join('');
-  const label = m.role === 'toolResult' ? `toolResult · ${escapeHtml(m.name ?? '')}${m.error ? ' · isError' : ''}` : ROLE[m.role] ?? m.role;
-  return `<div class="tp-msg ${m.role}${m.error ? ' error' : ''}${isNew ? ' new' : ''}"><div class="tp-role">${label}</div>${text}${calls}</div>`;
+  const fullText = m.text ? `<div class="tp-text">${escapeHtml(m.text)}</div>` : '';
+  const text = m.text?.length > 220
+    ? `<details class="tp-full"><summary><span class="tp-preview">${escapeHtml(m.text.slice(0, 180))}…</span>完整消息</summary>${fullText}</details>`
+    : fullText;
+  const calls = (m.calls ?? []).map(c => `<div class="tp-call">工具调用 <b>${escapeHtml(c.name)}</b>${escapeHtml(JSON.stringify(c.args))}${c.id ? ` · id: <code>${escapeHtml(c.id)}</code>` : ''}</div>`).join('');
+  const label = [m.role, m.name, m.error ? 'isError' : ''].filter(Boolean).map(escapeHtml).join(' · ');
+  const idField = m.role === 'tool' ? 'tool_call_id' : 'toolCallId';
+  return `<div class="tp-msg ${escapeHtml(m.role)}${m.error ? ' error' : ''}${isNew ? ' new' : ''}"><div class="tp-role">${label}</div>${m.callId ? `<div class="tp-call">${idField}: <code>${escapeHtml(m.callId)}</code></div>` : ''}${text}${calls}</div>`;
 }
 for (const el of $$('.trace-player')) {
   const data = JSON.parse($('script', el).textContent);
   let at = 0;
   let timer;
-  const maxChars = Math.max(...data.steps.map(s => JSON.stringify(s.messages).length));
   el.innerHTML = `<div class="tp-head"><div><div class="tp-title">${escapeHtml(data.title)}</div>${data.subtitle ? `<div class="tp-sub">${escapeHtml(data.subtitle)}</div>` : ''}</div>
     <div class="tp-controls"><button class="tp-btn" data-act="prev">上一步</button><button class="tp-btn primary" data-act="next">下一步</button><button class="tp-btn" data-act="play">自动播放</button></div></div>
     <div class="tp-body"><ol class="tp-steps">${data.steps.map((s, i) => `<li data-i="${i}"><span class="tp-step-icon ${s.kind}">${ICON[s.kind] ?? '·'}</span><span class="tp-step-label">${escapeHtml(s.label)}</span></li>`).join('')}</ol><div class="tp-stage"></div></div>`;
@@ -128,16 +171,24 @@ for (const el of $$('.trace-player')) {
   const show = i => {
     at = Math.max(0, Math.min(data.steps.length - 1, i));
     const step = data.steps[at];
-    const chars = JSON.stringify(step.messages).length;
     const fresh = new Set(step.fresh ?? []);
     stage.innerHTML = `<div class="tp-explain">${step.explain}</div>
-      ${step.kind === 'request' ? `<div class="tp-meter">本次请求发送 ${step.messages.length} 条消息 · 约 ${chars.toLocaleString()} 字符<div class="tp-bar"><span style="width:${(chars / maxChars) * 100}%"></span></div></div>` : ''}
+      ${step.kind === 'request' ? `<div class="tp-meter">本次请求发送 ${step.messages.length} 条消息</div>` : ''}
       <div class="tp-msgs">${step.messages.map((m, j) => msgHtml(m, fresh.has(j))).join('')}</div>
-      ${step.wire ? `<details class="tp-wire"><summary>查看真实发送的请求体（${escapeHtml(step.wireLabel ?? 'JSON')}）</summary><pre>${escapeHtml(JSON.stringify(step.wire, null, 2))}</pre></details>` : ''}`;
+      ${step.wire ? `<details class="tp-wire"><summary>${escapeHtml(step.wireTitle ?? `查看消息数据（${step.wireLabel ?? 'JSON'}）`)}</summary><pre>${escapeHtml(JSON.stringify(step.wire, null, 2))}</pre></details>` : ''}`;
     $$('.tp-steps li', el).forEach((li, j) => { li.classList.toggle('active', j === at); li.classList.toggle('done', j < at); });
     $('[data-act="prev"]', el).disabled = at === 0;
     $('[data-act="next"]', el).disabled = at === data.steps.length - 1;
-    $('.tp-steps li.active', el)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const stepsList = $('.tp-steps', el);
+    const active = $('li.active', stepsList);
+    if (active) {
+      const item = active.getBoundingClientRect();
+      const list = stepsList.getBoundingClientRect();
+      if (item.bottom > list.bottom) stepsList.scrollTop += item.bottom - list.bottom;
+      if (item.top < list.top) stepsList.scrollTop += item.top - list.top;
+      if (item.right > list.right) stepsList.scrollLeft += item.right - list.right;
+      if (item.left < list.left) stepsList.scrollLeft += item.left - list.left;
+    }
   };
   const stop = () => { clearInterval(timer); timer = undefined; $('[data-act="play"]', el).textContent = '自动播放'; };
   el.addEventListener('click', e => {

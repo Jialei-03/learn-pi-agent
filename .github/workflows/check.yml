@@ -9,7 +9,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: true   # mox/ 是 Mox-agent 仓库
-          fetch-depth: 0     # 第 6 章的实验要读 mox 的历史提交
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '22.22.3'
@@ -17,5 +17,5 @@ jobs:
       # 源码摘录在构建时从固定版本的 Pi 读取
       - run: git clone --quiet https://github.com/earendil-works/pi.git ../pi-v1.5.0 && git -C ../pi-v1.5.0 checkout --quiet f9a26365568127461c47a07a37dcb42c140a3ac5
       - run: npm ci --ignore-scripts
-      # 运行全部实验（实验里的断言失败会让构建失败），检查摘录、链接和面试题
+      # 检查正文使用的源码摘录、脚本和链接
       - run: npm run check

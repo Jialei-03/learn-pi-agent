@@ -2,7 +2,7 @@
   "name": "learn-pi-agent",
   "private": true,
   "type": "module",
-  "description": "读懂 Pi 这个生产级 Coding Agent，补齐扩展能力，章末实战搭出自己的 mox",
+  "description": "从一条真实的工具调用读懂 Pi 的模型协议、工具循环、会话和扩展",
   "engines": {
     "node": ">=22.19.0"
   },

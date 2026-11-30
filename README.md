@@ -1,90 +1,40 @@
 # Learn Pi Agent
 
-**读懂一个生产级的 Coding Agent，再亲手搭一个自己的。**
+从一句「README 讲了什么？」出发，沿着 Pi v1.5.0 的源码，追到模型请求、文件读取、工具结果、会话落盘和下一轮上下文。全课共 22 章。学过 Python 的读者可以从第 0 章的 TypeScript 对照开始，直接阅读页面和已有记录。
 
-每一章拆开 Coding Agent 的一个机制（循环、工具、上下文、会话、压缩、权限、沙箱、子 Agent……），主体是读 [Pi](https://github.com/earendil-works/pi)（MIT）的源码：生产级 Agent 怎么设计、为什么这样取舍。Pi 刻意没有内置的能力——权限规则、兼容 Claude Code 协议的 Hooks、长期记忆、子 Agent、后台任务——我们用 Pi 的扩展 API 自己写出来。
+**[打开在线教程](https://learn-pi-agent-course.leslie102303.chatgpt.site/)** · [第 1 章的真实工具调用](https://learn-pi-agent-course.leslie102303.chatgpt.site/chapters/01-from-api-to-agent.html) · [按源码目录找章节](https://learn-pi-agent-course.leslie102303.chatgpt.site/map.html)
 
-每章末尾是**实战**：把这一章读懂的机制，用几十行代码亲手加进你自己的 Agent —— mox。学完全课，mox 也就一块一块搭完了。[Mox-agent](https://github.com/Jialei-03/Mox-agent) 是实战的参考答案。
+## 阅读入口
 
-学完你手里会有：
+| 想弄清的问题 | 章节 |
+| --- | --- |
+| 谁发请求，谁从磁盘读文件，工具 ID 由哪一层收到？ | [课程地图](course/00-course-map.md) · [第一次工具调用](course/01-from-api-to-agent.md) · [模型协议](course/02-model-protocol.md) |
+| 工具返回后还要不要再问模型，执行出错怎么办？ | [Agent Loop](course/03-agent-loop.md) · [工具系统](course/04-tool-system.md) · [Coding 工具](course/05-coding-tools.md) |
+| 系统提示、会话分支、摘要各自存在哪里？ | [上下文装配](course/06-context-assembly.md) · [会话](course/07-sessions.md) · [上下文压缩](course/08-compaction.md) |
+| 扩展怎样注册，技能和外部工具什么时候进入上下文？ | [扩展系统](course/09-extensions.md) · [长期记忆](course/10-memory.md) · [Skills](course/11-skills.md) · [MCP](course/12-mcp.md) |
+| 谁能拦截工具，谁能限制进程，文件怎样恢复？ | [Hooks](course/13-hooks.md) · [权限](course/14-permissions.md) · [沙箱](course/15-sandbox.md) · [计划与检查点](course/16-plan-todo-checkpoint.md) |
+| 怎样委派工作、恢复长任务、从另一个进程接入和评测？ | [子 Agent](course/17-subagents.md) · [长任务](course/18-long-running.md) · [SDK 和 RPC](course/19-sdk-rpc.md) · [评测](course/20-evals.md) · [全程回看](course/21-capstone.md) |
 
-- **对 Pi 的完整理解**：一张源码地图，每个机制都读过源码、跑过实验；
-- **一组 Pi 扩展**：补齐 Pi 没有内置的生产能力（大多也有 mox 版本）；
-- **你自己的 mox**：一个约 680 行、零依赖、能接真实模型的命令行 Agent，每一行都是你写的，参考答案是 [Mox-agent](https://github.com/Jialei-03/Mox-agent)；
-- **一个面试题库**：讲得出“为什么这样设计”。
+## 源码与运行记录
 
-## 快速开始
+- **Pi 源码**固定在 [v1.5.0 · f9a2636](https://github.com/earendil-works/pi/tree/f9a26365568127461c47a07a37dcb42c140a3ac5)。网页中的代码框链接到原文件和行号。Pi 自带的扩展示例单独标注。
+- **课程扩展**放在 [extensions/](extensions/)。例如笔记如何跨会话保存，取决于具体扩展；可从章内摘录追到它订阅的 Pi 事件。
+- **已有 API 记录**包括[第 1 章的 MiniMax 运行](labs/ch01/recorded/first-run.json)和[第 2 章的两次请求及独立 SSE 样本](labs/ch02/recorded/README.md)。第 1 章使用的客户端是 [mox](https://github.com/Jialei-03/Mox-agent/tree/87bba0978d9dd63f87081ee20a6f689732f5d9ad)。它与 Pi 的源码分别标明。网页读取已保存的记录，不需要模型密钥。
+- [labs/](labs/) 保存生成器用到的数据、记录展示脚本，以及开发时使用的测试程序。命令在本地运行、读取已保存的 API 回复、现场请求远端服务，是三种不同的数据来源；各章就近说明。
 
-需要 Node.js 22.19 或更新版本（课程代码是 TypeScript，Node 直接运行，不需要编译）。
+## 本地生成网页
+
+如果只是看已打开的教程，可以直接点目录。维护本站时使用 Node.js 22.19 或更高版本，在同一个父目录下准备课程仓库和固定版本的 Pi。
 
 ```bash
 git clone --recurse-submodules https://github.com/Jialei-03/learn-pi-agent.git
-cd learn-pi-agent && npm install
+git clone --branch v1.5.0 https://github.com/earendil-works/pi.git pi-v1.5.0
+cd learn-pi-agent
+npm ci
+npm run build
+npm run serve
 ```
 
-`mox/` 是 [Mox-agent](https://github.com/Jialei-03/Mox-agent) 仓库的子模块，固定在课程对应的提交上。所有实验默认使用脚本模型，离线、免费。
+打开[本地首页](http://127.0.0.1:4321/)。若已有 Pi 源码，可用 `PI_SRC` 指向自己的检出目录。`npm run check` 检查正文引用并运行页面使用的本地脚本。`npm run build` 同时生成课程网页、全文检索、常见问题、源码索引和可下载的源码导图。
 
-## mox 命令行
-
-mox 走 OpenAI 兼容接口，MiniMax、DeepSeek、OpenAI、OpenRouter、本地 Ollama 都可以：
-
-```bash
-export MOX_BASE_URL=https://api.minimaxi.com/v1
-export MOX_API_KEY=你的 Key
-export MOX_MODEL=MiniMax-M3.1-Flash
-
-node mox/src/cli.ts                       # 交互模式（cd mox && npm link 之后可以直接用 mox）
-node mox/src/cli.ts -p "修复失败的测试"     # 一次性执行
-node mox/src/cli.ts -c                    # 继续这个目录最近一次的会话
-node mox/src/cli.ts --trust               # 加载项目里的 .mox/ 和 .agents/skills
-node mox/src/cli.ts -e extensions/permissions/mox.ts -e extensions/hooks/mox.ts   # 加载本仓库的扩展
-```
-
-用户级的配置放在 `~/.mox/`：`AGENTS.md`、`mcp.json`（MCP 服务器）、`extensions/`（扩展）、`skills/`（Skills）。`extensions/` 目录下的扩展（权限、钩子、沙箱、记忆、计划模式、检查点、后台命令、目标循环……）都有 mox 版本，用 `-e` 加载。
-
-## 课程网站
-
-正文在 `course/*.md`，网站由 `site/build.ts` 生成：
-
-```bash
-npm run build                 # 生成 site/dist
-node site/serve.ts            # 本地预览 http://127.0.0.1:4321/
-npm run check                 # 只做检查，不写文件（会运行全部实验，实验里的断言失败会让检查失败）
-```
-
-构建需要 mox 子模块（`git submodule update --init`）和 Pi 源码作为对照基准，默认路径是仓库旁边的 `../pi-v1.5.0`（可用环境变量 `PI_SRC` 修改）：
-
-```bash
-git clone --branch v1.5.0 https://github.com/earendil-works/pi.git ../pi-v1.5.0
-```
-
-构建时会做三件事，保证正文和代码永远一致（顶栏的“源码导图”由全部摘录自动生成）：
-
-1. **源码摘录**：Pi（`@pi 文件#行号` 或 `#函数名`）从固定提交 `f9a2636`（v1.5.0）中实时读取，mox（`@code mox/src/…`）从子模块读取；文件不存在、行号越界或高亮行越界都会让构建失败；
-2. **实验输出**（`@lab 命令`）在构建时真正运行，页面上的终端输出不是手写的；
-3. **消息回放**（`@trace 命令`）运行实验并录制每一步，生成可交互的回放。
-
-## 目录
-
-| 路径 | 内容 |
-| --- | --- |
-| `course/` | 课程正文（Markdown）与目录 `syllabus.ts` |
-| `mox/` | [Mox-agent](https://github.com/Jialei-03/Mox-agent) 子模块：课程动手部分用的 Agent，约 680 行，每个机制一个文件 |
-| `extensions/` | 第 9 章起写的扩展：web-fetch、记忆、钩子、权限、沙箱、计划模式、任务清单、检查点、后台命令、目标循环。大多同时有 Pi 版本（`index.ts`）和 mox 版本（`mox.ts`），共用一份核心逻辑 |
-| `evals/` | 第 20 章的评测框架和评测任务 |
-| `labs/` | 每章的可运行实验，以及 mox 与 Pi 的对照实验；`labs/*/recorded/` 是用真实模型录制的运行记录 |
-| `site/` | 网站生成器、模板、样式与交互脚本 |
-| `assets/` | Mox 插画（`assets/course/` 是正文用到的配图） |
-
-## 版本基准
-
-| | |
-| --- | --- |
-| Pi 源码 | [v1.5.0 · `f9a2636`](https://github.com/earendil-works/pi/tree/f9a26365568127461c47a07a37dcb42c140a3ac5) |
-| mox | [Mox-agent · `87bba09`](https://github.com/Jialei-03/Mox-agent/tree/87bba0978d9dd63f87081ee20a6f689732f5d9ad)（子模块） |
-| 实验使用的 npm 包 | `@earendil-works/pi-*@1.5.0`（与源码同一版本） |
-| Claude Code 对照 | 只引用 [官方文档](https://code.claude.com/docs) |
-
-## License
-
-MIT。Pi 源码摘录遵循 Pi 的 MIT 许可；Claude Code 相关内容仅引用其公开文档。
+课程目录在 [course/syllabus.ts](course/syllabus.ts)，网页生成器在 [site/build.ts](site/build.ts)。课程及 Pi 源码摘录采用 MIT 许可。

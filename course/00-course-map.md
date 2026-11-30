@@ -1,24 +1,17 @@
 ---
-motto: 先看清地图，再走进任何一个文件。
 learn:
-  - Coding Agent 的四层结构，以及 Pi 的各个包分别负责哪一层
-  - 用户按下回车之后，请求经过哪些函数到达模型，结果又怎样回到屏幕和磁盘
-  - Pi 刻意没做哪些功能，这门课怎样用扩展补上
-  - 每一章的学法：主体读 Pi，章末在 mox 里实战，Mox-agent 是参考答案
-prereq: 能读 TypeScript；用过任意一个 AI 编程工具
-time: 25 分钟
-build: 实战：准备你的 mox 目录，跑通环境检查
+  - 从终端的一句提问追到真正读取 README 的代码
+  - 分清模型回复、工具结果、界面事件和磁盘上的会话记录
+  - 用 Python 的列表和 async 函数读懂 Pi 的第一段 TypeScript
+prereq: 认识函数和列表即可；学过 Python 可以直接读
+time: 15 分钟
 ---
 
-你用过 Claude Code、Cursor 或者 Codex，知道它们能读代码、改文件、跑命令。这门课要回答的问题是：**这些事情在代码里到底是怎么发生的？**
+你在 Pi 的终端问「README 讲了什么？」模型服务收到的是网络请求，README 却在你的电脑上。**文件内容究竟在哪一步进入了对话？** 当助手回复里出现 `read` 调用时，Pi 才有机会在本机打开文件。它把读出的内容加进消息历史，下一次模型请求才能带上这些文字。
 
-我们选 [Pi](https://github.com/earendil-works/pi) 作为解剖对象。它是一个开源（MIT）、生产级的 coding agent，架构和 Claude Code 属于同一类：一个模型、一组工具、一个循环，外加会话、上下文和扩展。它的代码量适中，分层清楚，而且作者刻意把内核做得很小——这让它特别适合拿来学。
-
-整门课固定在 Pi **v1.5.0**（提交 `f9a2636`）。正文里每一段 Pi 源码都是构建网站时从这个提交里读出来的，行号会被自动校验，所以你看到的代码和仓库里的永远一致。
+这条路贯穿全课。源码固定在 [Pi v1.5.0 的提交 `f9a2636`](https://github.com/earendil-works/pi/tree/f9a26365568127461c47a07a37dcb42c140a3ac5)。网页直接展示源码、图解和已有的运行记录，打开第 1 章即可开始阅读。
 
 ## 一个 Coding Agent 由什么组成
-
-把任何一个 coding agent 拆开，都能看到四层。越往下越通用，越往上越接近“产品”。
 
 <figure class="diagram">
 <svg viewBox="0 0 760 470" role="img" aria-label="Pi 的四层结构">
@@ -59,14 +52,14 @@ build: 实战：准备你的 mox 目录，跑通环境检查
     <rect x="70" y="340" width="540" height="72" rx="10" fill="var(--bg-soft)" stroke="none"/>
     <text x="596" y="358" fill="var(--muted)" font-size="11" class="mono" text-anchor="end">packages/ai（pi-ai）</text>
     <g fill="var(--bg)" stroke="var(--line-2)" stroke-width="1"><rect x="84" y="368" width="200" height="32" rx="6"/><rect x="296" y="368" width="300" height="32" rx="6"/></g>
-    <g fill="var(--ink)" text-anchor="middle"><text x="184" y="388">统一的消息与事件格式</text><text x="446" y="388">Provider 适配：Anthropic / OpenAI / …</text></g>
+    <g fill="var(--ink)" text-anchor="middle"><text x="184" y="388">统一消息与流式事件</text><text x="446" y="388">Provider 适配：Anthropic / OpenAI / …</text></g>
 
     <!-- 外部 -->
     <rect x="300" y="432" width="160" height="28" rx="14" fill="var(--ink)"/>
     <text x="380" y="451" fill="var(--paper)" text-anchor="middle" font-weight="700">模型服务的 HTTP API</text>
 
     <!-- 旁路包 -->
-    <text x="640" y="40" fill="var(--muted)" font-size="11" font-weight="700" letter-spacing=".06em">独立的包</text>
+    <text x="640" y="40" fill="var(--muted)" font-size="11" font-weight="700" letter-spacing=".06em">其他相关包</text>
     <g fill="none" stroke="var(--line-2)" stroke-dasharray="3 3">
       <rect x="636" y="50" width="110" height="30" rx="6"/><rect x="636" y="88" width="110" height="30" rx="6"/><rect x="636" y="126" width="110" height="30" rx="6"/><rect x="636" y="164" width="110" height="30" rx="6"/><rect x="636" y="202" width="110" height="30" rx="6"/><rect x="636" y="240" width="110" height="30" rx="6"/>
     </g>
@@ -79,28 +72,26 @@ build: 实战：准备你的 mox 目录，跑通环境检查
     <g fill="var(--signal)" font-weight="700" font-size="12"><text x="150" y="93">① prompt</text><text x="207" y="236">② agent.prompt</text><text x="473" y="332">③ streamSimple</text><text x="388" y="424">④ HTTP</text></g>
   </g>
 </svg>
-<figcaption>Pi 的四层结构。橙色箭头是一次请求向下走的路径；结果以事件的形式原路返回。</figcaption>
+<figcaption>Pi 的四层结构。橙色箭头是一次请求向下走的路径；会话层通过事件接收进展。</figcaption>
 </figure>
 
-| 层 | 负责什么 | Pi 里在哪 | 不知道什么 |
-| --- | --- | --- | --- |
-| 模型层 | 把各家 API 的差异抹平：统一的消息格式、流式事件、停止原因、用量和费用 | `packages/ai` | 不知道循环、工具怎么执行 |
-| 循环层 | 问模型 → 执行工具 → 结果放回 → 再问，以及什么时候停 | `packages/agent` | 不知道有哪些具体工具，不知道会话存在哪 |
-| 产品层 | 具体的工具（read、edit、bash……）、上下文装配、会话存储、压缩、扩展 | `packages/coding-agent/src/core` | 不知道界面长什么样 |
-| 界面层 | 终端交互、一次性命令、RPC、SDK | `packages/tui`、`coding-agent/src/modes` | —— |
-
-最右列是这张表里最重要的一列。**每一层都只依赖它下面的层，并且刻意不知道上面的事。** 循环层不知道请求最后发给了 Anthropic 还是 DeepSeek，所以换模型不用动循环；模型层不知道工具怎么执行，所以同一套适配器可以给任何 agent 用。你在面试里被问到“怎么设计一个支持多模型的 agent”，答案的骨架就是这张表。
+| 你关心的问题 | 负责这件事的代码 | 对应章节 |
+| --- | --- | --- |
+| 用户的文字怎样进入会话？ | 终端界面接收输入，产品层的 `AgentSession` 处理命令、模板和会话状态 | [第 1 章](01-from-api-to-agent.md)、[第 19 章](19-sdk-rpc.md) |
+| 谁决定下一步还要不要问模型？ | `packages/agent` 的循环检查助手消息里的工具调用、待处理消息和结束条件 | [第 3 章](03-agent-loop.md) |
+| 谁读了电脑上的文件？ | `packages/coding-agent/src/core/tools/read.ts` 里的工具实现 | [第 4 章](04-tool-system.md)、[第 5 章](05-coding-tools.md) |
+| 发给不同服务商的数据长什么样？ | `packages/ai` 的模型适配器把 Pi 的消息转成服务商接受的请求，再解析响应 | [第 2 章](02-model-protocol.md) |
 
 ## 一次回车经过哪些代码
 
-在 Pi 的终端里输入“README 讲了什么？”并按下回车。下面是这句话走过的路径，每一步都链接到固定版本的源码。
+下面沿着源码走一遍「助手请求读 README，读完给出回答」这条分支。图中两次请求是为了解释调用顺序。第 1 章另有带日期、模型名和实际请求次数的运行记录。
 
-1. **产品层接住输入。** [`AgentSession.prompt()`](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/coding-agent/src/core/agent-session.ts#L2113) 先检查这是不是 `/命令`，再展开提示模板，然后把文字包装成一条 user 消息，交给循环层的 [`agent.prompt()`](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/coding-agent/src/core/agent-session.ts#L1920)。
-2. **循环层准备一次运行。** [`Agent.prompt()`](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/agent/src/agent.ts#L382) 创建取消信号、标记“正在运行”，再调用 [`runAgentLoop()`](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/agent/src/agent-loop.ts#L111)。
-3. **循环开始转。** [`runLoop()`](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/agent/src/agent-loop.ts#L172) 把上下文交给 [`streamAssistantResponse()`](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/agent/src/agent-loop.ts#L390)，后者调用模型层的流式函数。
-4. **模型层翻译并发送。** 对 Anthropic 模型，[`anthropic-messages.ts`](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/ai/src/api/anthropic-messages.ts#L1348) 把统一格式的消息翻译成 Anthropic 的请求体，发出 HTTP 请求，再把返回的 SSE 流组装回统一格式。
-5. **模型要求读文件。** 回复里有一个 `read` 工具调用，循环通过 [`executeToolCalls()`](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/agent/src/agent-loop.ts#L518) 执行它，把结果追加到上下文，再回到第 3 步。
-6. **结果原路返回。** 循环的每一步都发出事件（`message_start`、`tool_execution_end`、`turn_end`……）。`AgentSession` 订阅这些事件：界面据此实时刷新，消息完成时[写进会话文件](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/coding-agent/src/core/agent-session.ts#L1181)。
+1. **收到输入。** [`AgentSession.prompt()`](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/coding-agent/src/core/agent-session.ts#L2113) 处理输入事件、命令和模板。普通提问进入本次会话，随后由 [`this.agent.prompt(messages)`](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/coding-agent/src/core/agent-session.ts#L1920) 交给循环层。
+2. **准备本次运行。** [`runAgentLoop()`](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/agent/src/agent-loop.ts#L111) 把新输入接到已有消息后面，发出开始事件，再进入 `runLoop()`。
+3. **发送模型请求。** [`streamAssistantResponse()`](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/agent/src/agent-loop.ts#L390) 准备模型能接收的消息，调用相应的适配器。例如 [Anthropic 适配器](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/ai/src/api/anthropic-messages.ts#L653) 组装并发送 HTTP 请求。服务端可以在同一条响应里陆续发来多个事件，这种传输方式叫 SSE（Server-Sent Events）。
+4. **读文件。** 假设这次回复带有完整的 `read` 调用。[循环的分支](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/agent/src/agent-loop.ts#L267) 把调用交给工具执行流程。文本文件的[读取操作](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/coding-agent/src/core/tools/read.ts#L154)发生在工具内部。
+5. **把结果带回去。** 同一分支的 `currentContext.messages.push(result)` 让下一次请求可以带上读取结果。这时模型才有文件内容可供总结。
+6. **显示和保存。** 界面在运行过程中就能收到事件。对于普通对话消息，会话层收到 `message_end` 后把完成的消息交给 [`sessionManager.appendMessage()`](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/coding-agent/src/core/agent-session.ts#L1163)。所以屏幕上文字逐步出现，和会话里多出一条完整消息，是两个时点。
 
 ::: steps 一次回车从界面走到模型再走回来
 --- **产品层接住输入。** `AgentSession.prompt()` 先检查这是不是 `/命令`，再展开提示模板，把文字包装成一条 user 消息，交给循环层的 `agent.prompt()`。
@@ -167,7 +158,7 @@ sequenceDiagram
     H-->>P: SSE 流
     P-->>L: 助手消息<br/>含 read 调用
   end
---- **执行工具，再转一圈。** `executeToolCalls()` 执行 `read`，结果追加到上下文，然后回到上一步再请求一次；这次回复只有文字，循环结束。
+--- **执行工具，再转一圈。** `executeToolCalls()` 执行 `read`，结果追加到上下文，然后再发一次模型请求。在这个例子里，下一条回复只有文字，队列也空了。
 %%{init: {"sequence":{"width":110,"actorMargin":10,"messageFontSize":14,"noteFontSize":13,"actorFontSize":13,"mirrorActors":false,"boxMargin":6,"messageMargin":28,"noteMargin":6}}}%%
 sequenceDiagram
   participant U as 界面
@@ -188,7 +179,7 @@ sequenceDiagram
     L->>L: executeToolCalls<br/>执行 read
     Note over L: 结果进上下文<br/>回到第 3 步
   end
---- **结果原路返回。** 每一步循环都发出事件；`AgentSession` 订阅它们：界面据此实时刷新，消息完成时写进会话文件。循环自己不保存任何东西。
+--- **界面收到更新。** 每一步循环都发出事件；`AgentSession` 订阅它们：界面据此实时刷新，普通消息完成时，交给会话管理器记录。
 %%{init: {"sequence":{"width":110,"actorMargin":10,"messageFontSize":14,"noteFontSize":13,"actorFontSize":13,"mirrorActors":false,"boxMargin":6,"messageMargin":28,"noteMargin":6}}}%%
 sequenceDiagram
   participant U as 界面
@@ -214,136 +205,59 @@ sequenceDiagram
   end
 :::
 
-第 2 步进入循环层的入口很短，值得先看一眼：
+### 到底是哪一行代码读到了文件？
 
-@pi packages/agent/src/agent-loop.ts#runAgentLoop
+上面的图里写着「执行 read」。把这一步放大，高亮的两行就是 Pi 处理文本文件时实际做的事。第一行等待读取字节，第二行按 UTF-8 把字节解码成文字，类似 Python 的 `Path(path).read_bytes().decode("utf-8")`。
 
-它做的事情只有三件：把新消息拼到已有上下文后面，发出“开始”事件，然后把一切交给 `runLoop`。注意它不保存任何东西——保存是第 6 步产品层订阅事件时做的。**循环只负责“转”，不负责“记”。**
+@pi packages/coding-agent/src/core/tools/read.ts#L154-L156 hl=154-155
 
-::: insight 贯穿整门课的三个设计决定
-1. **分层。** 每层只依赖下层，所以换模型、换界面、换存储都不用碰循环。
-2. **一切都是事件。** 循环不直接画界面、不直接写文件，它只发事件。界面、会话存储、扩展、测试都是事件的订阅者。
-3. **内核小，能力靠扩展。** 下一节细说。
-:::
+下面直接调用这个版本的 Pi 工具，读取它自己的 `packages/coding-agent/package.json`，并要求 `limit: 3`。框里是构建本站时在磁盘上实际读到的前三行和工具附加的续读提示。这里单独观察读文件这一步，全程在本机完成。
 
-## Pi 刻意没做的事
+@lab node labs/ch00/read-package.ts
 
-Pi 的 README 第一段就写明了立场：它“提供强大的默认能力，但跳过子 Agent 和 Plan Mode 这类功能”，想要就自己构建，或者安装别人做好的包。
+返回文本里的包名和版本来自文件。最后的 `offset=4` 来自工具实现，告诉调用者下次可以从第 4 行继续。第 1 章再把这个结果放回完整的消息循环。
 
-这对学习者是好事。和 Claude Code、Codex CLI、Gemini CLI、opencode 对照之后，Pi 的能力可以分成三类，课程也分别处理：
+## 用 Python 的思路读第一段 TypeScript
 
-| 类别 | 机制 | 课程怎么讲 |
+这是刚才第 2 步。先看它准备的两个数组，再看最后一行返回哪个数组。
+
+@pi packages/agent/src/agent-loop.ts#L111-L135 hl=119-124,133-134
+
+- `prompts: AgentMessage[]` 表示参数是一组消息，类似 Python 的 `prompts: list[AgentMessage]`。`declareToolChanges` 会检查本次可用工具是否有变化，必要时把变化写进系统消息，因此 `initialMessages` 可能还包含工具声明。
+- `[...initialMessages]` 类似 Python 的 `list(initial_messages)`，创建新的列表，元素仍指向同一批消息。`newMessages` 用来收集**这次运行新增**的消息。
+- `[...context.messages, ...initialMessages]` 类似 Python 的 `[*history, *initial_messages]`，把两组消息接在一起。因此 `currentContext.messages` 还包括以往的对话，让模型可以接着聊。
+- `await emit({ type: "agent_start" })` 通知订阅者运行开始。`{ type: "agent_start" }` 是一个带 `type` 字段的对象，可以先当作 Python 字典来读。
+- `await runLoop(...)` 等待循环完成。`Promise<AgentMessage[]>` 写在函数签名里，表示调用者用 `await` 等到的结果是一组消息。最后的 `return newMessages` 只交回这次新增的部分。
+
+例如，用户先问项目用途，再问「它怎么启动？」第二次运行需要第一问的历史作上下文。把本次输出交给调用者时，又要避免把第一问的消息重复算一遍。源码里保留两个数组，就能同时满足这两件事。
+
+## 哪些能力随 Pi 提供
+
+| 能力 | 在 v1.5.0 的哪里 | 阅读时要留意什么 |
 | --- | --- | --- |
-| **内核自带** | Agent Loop、工具、上下文文件（`AGENTS.md` / `CLAUDE.md`）、Skills、提示模板、会话树、Compaction、扩展事件、print / json / RPC / SDK、项目信任；MCP 以内置扩展的形式随 Pi 一起发布 | 读 Pi 源码；章末在 mox 里写出最小版本 |
-| **官方给了扩展示例** | 子 Agent、Plan Mode、Todo、权限拦截、Git Checkpoint | 读示例，讲清楚 Pi 为什么不把它放进内核；章末在 mox 里实现 |
-| **完全没有** | 权限规则与模式、系统级沙箱、长期记忆、后台命令、Web 抓取、“做完才停”的目标循环、兼容 Claude Code 协议的 Hooks | **我们自己写扩展补上**，标着“扩展”的章节就是这些；实战里同样写成 mox 的扩展 |
+| 工具循环、会话存储、系统提示 | Pi 核心包 | 这些路径参与处理普通的聊天请求。 |
+| MCP 外部工具接入 | 随 Pi 发布的内置扩展 | 注册表中标有 `builtin: true`。连接哪些服务器取决于配置。 |
+| 子 Agent、Plan Mode、权限确认、Git 检查点 | 上游的 `examples/extensions/` | 这些代码展示 Pi 的扩展 API 能做到什么；是否生效取决于是否加载相应扩展。 |
+| 跨会话笔记、规则式权限等课程示例 | 课程仓库的 `extensions/` | 行为由这个具体扩展定义。阅读时可以追到它订阅哪个 Pi 事件，以及它改变了什么。 |
 
-“完全没有”那一行，正是面试里最常被追问的部分：权限怎么设计、沙箱和审批有什么区别、长期记忆存什么不存什么。自己实现一遍，比读任何文档都记得牢。
+这是 MCP 等内置扩展的注册位置。数组里每个对象描述一个扩展，`factory` 指向创建扩展的函数。
 
-::: compare 这些功能在其他 Agent 里叫什么
-同一个机制在不同产品里名字不同，课程会统一说明。比如“工具执行前拦截”在 Claude Code 里是 `PreToolUse` hook，在 Gemini CLI 里是 `BeforeTool`，在 opencode 里是 `tool.execute.before` 插件钩子，在 Pi 里是扩展事件 `tool_call`。Claude Code 的部分只引用 [官方文档](https://code.claude.com/docs)。
+@pi packages/coding-agent/src/extensions/index.ts#L7-L14 hl=11-13
+
+## 从哪里继续读
+
+- **想知道 Agent 怎么读文件。** 从[第 1 章](01-from-api-to-agent.md)开始。第 2 章追一次真实 API 返回的工具调用 ID，第 3 章读 Pi 怎样决定继续或停下。
+- **想知道关掉终端后为什么还能续聊。** [第 7 章](07-sessions.md)讲磁盘上的 JSONL 会话树，[第 8 章](08-compaction.md)讲历史超过模型窗口后怎样选摘要与最近消息。
+- **想把 Pi 接到 Python 或自己的界面。** [第 19 章](19-sdk-rpc.md)讲 RPC 和 TypeScript SDK。RPC 让另一个进程通过标准输入输出与 Pi 交换一行一条的 JSON；SDK 让 TypeScript 程序在同一进程里创建会话、订阅事件。
+
+正文代码框上方标明出处。**Pi v1.5.0** 可以点到对应提交与行号；**上游扩展示例**来自同一个提交的示例目录；**课程扩展示例**来自本仓库。第 1、2 章的 MiniMax 记录另外注明采集来源。第 1 章记录使用的客户端叫 mox，你可以直接阅读页面上的请求和结果。
+
+## 常见问题
+
+::: interview 一句话为什么会引起多次模型请求？
+第一轮模型看到了提问和工具说明，可以请求 Pi 打开一个文件。Pi 执行完工具，把结果加入历史，再次请求模型。第二轮模型才看到了文件内容，也可能根据内容继续请求另一个文件。
 :::
 
-## 这门课怎么学
-
-这门课的名字是 Learn Pi Agent，**主体是读懂 Pi**：它是写得更好的那个、生产级的 coding agent。每一章围绕一个机制，按同样的顺序展开：
-
-1. **一个现象。** 先看一个具体问题：模型为什么读不到你的文件？流被掐断时会发生什么？
-2. **Read：读 Pi。** 为什么这样设计，源码逐段拆解。带黑色 <span class="src-badge pi">Pi v1.5.0</span> 标记的代码来自 Pi 的固定提交，点文件名就能跳到 GitHub 上的对应行。
-3. **在 Pi 上做实验。** 让朴素的实现坏几次，用 Pi 真实的函数（配合脚本模型）看它怎样处理边界情形。
-4. **实战：给 mox 加上这一章的能力。** 每章末尾，把刚读过的机制在 **mox** 里写出最小的版本，一步一步，一章加一块。带橙色 <span class="src-badge mox">mox</span> 标记的代码就是要写出来的样子。到第 21 章，你写出来的 mox 是一个完整的、真的能用的命令行 coding agent。
-5. **Interview：讲得出取舍。** 章末的面试题汇总在[面试题库](../interview.html)。
-
-关于 mox：它是 [Mox-agent](https://github.com/Jialei-03/Mox-agent)，六百多行、零依赖的 coding agent，每个机制一个文件，放在本仓库的 `mox/` 目录（Git 子模块）。**它是实战环节的参考答案**：你在自己的目录里一步步写，参考实现在旁边对照；每章的 `practice.ts` 默认检验参考实现，设置 `MOX_DIR=你的目录` 就检验你写的。mox 刻意保持最小，每章末尾都会说它比 Pi 省掉了什么、为什么 Pi 要多做那些事。
-
-正文里的终端输出都是构建网站时**真正运行**实验得到的，不是手写的。你在本地运行同一条命令，应该看到同样的结果。
-
-### 读源码的方法
-
-- **先看签名和调用者，再看函数体。** 一个函数被谁调用、返回什么，比它内部的细节重要得多。
-- **跟着一个具体输入走。** 每章都会给一个具体的场景，比如“读一个不存在的文件”。带着这个场景读代码，比漫无目的地读快得多。
-- **注意“不做什么”。** 好的代码里，一个函数刻意不处理的事情往往和它处理的事情一样有信息量。
-
-## 实战：准备你的 mox 目录
-
-**这一章的目标**：把课程环境跑通，并建好你自己的 mox 目录。后面每一章，你都会往这个目录里加一块。
-
-### 第 1 步：克隆课程仓库和 Pi 源码
-
-需要 Node.js 22.19 或更新版本（课程代码是 TypeScript，Node 可以直接运行，不需要编译）。
-
-```bash
-git clone --recurse-submodules https://github.com/Jialei-03/learn-pi-agent.git
-cd learn-pi-agent && npm install
-```
-
-`--recurse-submodules` 会把 `mox/`（Mox-agent，参考实现）一起取下来；已经克隆过的话，运行 `git submodule update --init`。`npm install` 只为两件事安装依赖：实验里用到的 Pi 包（版本固定为 1.5.0），以及生成网站用的 Markdown 和代码高亮工具。mox 本身没有任何依赖，Node.js 直接运行它的 TypeScript。
-
-建议把 Pi 源码也克隆到旁边，读代码时对照着看：
-
-```bash
-git clone --branch v1.5.0 https://github.com/earendil-works/pi.git ../pi-v1.5.0
-```
-
-### 第 2 步：运行环境检查
-
-这个脚本逐项检查 Node 版本、Pi 包和 mox 子模块，确认参考实现的命令行能启动，最后把第 2 章实战的检验跑一遍：同一段回放字节流，分别交给参考实现的模型调用和 Pi 的适配器，结果应该一致。
-
-@lab node labs/ch00/check-env.ts
-
-最后一行显示“环境就绪”就可以开始了。默认构建和离线实验**不需要 API Key，也不会产生模型费用**；它们使用脚本回复、本地协议样本或已保存的记录。第 1 章说明怎样接真实模型，第 2 章另有明确需要凭据、会产生用量的 MiniMax M3.1 Flash 真实调用实验。
-
-### 第 3 步：建你自己的 mox 目录
-
-mox 是一个普通的目录：`src/` 里放 TypeScript 文件，用 Node 直接运行。在任意位置建一个，名字随意，下面用 `~/my-mox`：
-
-```bash
-mkdir -p ~/my-mox/src
-```
-
-之后每章的实战会告诉你在哪个文件里写什么：第 1 章写 `src/loop.ts` 和 `src/tools.ts`，第 2 章写 `src/model.ts`，第 3 章给 `loop.ts` 加保护……写完用该章的检验脚本验证：
-
-```bash
-node labs/ch01/practice.ts                      # 检验参考实现 mox/
-MOX_DIR=~/my-mox node labs/ch01/practice.ts     # 检验你自己写的
-```
-
-输出的第一行会写明检验的是哪一份。想先看看这个目录检查本身怎么工作：
-
-@lab node labs/ch00/practice.ts
-
-参考实现的位置是 `mox/src/`，随时可以打开对照；卡住时，每章实战里的 `@code` 摘录就是该写成的样子。
-
-### mox 和 Pi 的关系
-
-| | Pi | mox |
-| --- | --- | --- |
-| 定位 | 被学习的对象：生产级的开源 coding agent | 你亲手搭出来的最小版本，约六百五十行 |
-| 内核 | 四层、多个包，二十多家模型服务商 | 九个文件，只说 OpenAI 兼容的接口 |
-| 扩展 | 事件很多，TypeScript 扩展机制完整 | 一个模块一个函数，四个事件 |
-| 用途 | 读它的源码，学工程取舍 | 写它，验证你理解了机制 |
-
-## 面试题
-
-先自己回答，再展开对照要点。
-
-::: interview 说说一个 coding agent 的整体架构
-按层回答，每层说清楚“负责什么”和“刻意不知道什么”：
-
-- **模型层**：统一消息格式和流式事件，抹平各家 API 差异（工具结果的表示、系统提示的位置、停止原因）。
-- **循环层**：模型 ⇄ 工具 的循环、停止条件、取消、运行中插入的消息。它不知道具体工具和存储。
-- **产品层**：具体工具、上下文装配（系统提示、项目说明文件、Skills）、会话持久化、上下文压缩、扩展机制。
-- **界面层**：终端、一次性命令、RPC、SDK，全部订阅同一套事件。
-
-加分点：说明为什么要这样分层（换模型不动循环、同一个循环可以服务多种界面），以及“一切都是事件”让持久化、界面和扩展彼此解耦。
-:::
-
-::: interview Pi 和 Claude Code 在设计取向上有什么不同？
-两者都是“模型 + 工具 + 循环”的同一类架构，差别在于**默认内置多少**：
-
-- Claude Code 内置了权限模式和规则、子 Agent、Plan Mode、Hooks、长期记忆、检查点等大量功能，开箱即用。
-- Pi 刻意保持内核很小，README 明确说跳过子 Agent 和 Plan Mode；这些能力通过 TypeScript 扩展实现，官方提供了示例。
-- 取舍：内置功能一致、可管控、适合团队统一配置；小内核加扩展更灵活，但每个扩展都运行在 Agent 进程内，扩展本身就是信任边界。
-
-回答时避免说“谁更好”，而是说清楚各自适合的场景。
+::: interview SSE、遥测和评测分别在看什么？
+SSE 描述服务器怎样把一条响应拆成事件陆续发给客户端。遥测（telemetry）描述一次运行中发生了什么，例如模型请求花了多久。评测（evals）用给定任务和判定标准检查运行结果，例如修完后测试是否通过。前者见[第 2 章](02-model-protocol.md)，后两者见[第 20 章](20-evals.md)。
 :::

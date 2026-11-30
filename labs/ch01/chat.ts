@@ -13,10 +13,12 @@ const { runLoop } = await loadMox('loop.ts');
 const { codingTools } = await loadMox('tools.ts');
 
 const model = openai({ baseUrl: MOX_BASE_URL, apiKey: MOX_API_KEY, model: MOX_MODEL });
-const messages = [{ role: 'user', content: process.argv[2] ?? '这个项目是做什么的？' }];
+const read = codingTools(process.cwd()).find((tool: { name: string }) => tool.name === 'read');
+if (!read) throw new Error('实战需要 read 工具');
+const messages = [{ role: 'user', content: process.argv[2] ?? '请读取 README.md 和 package.json，说明这门课程是做什么的、网站如何生成。' }];
 const answer = await runLoop(messages, {
   model, system: `你是一个编程助手，可以用工具查看工作目录里的文件。工作目录是 ${process.cwd()}。`,
-  tools: codingTools(process.cwd()),
+  tools: [read],
   onEvent: (e: any) => { if (e.type === 'text') process.stdout.write(e.text); if (e.type === 'tool_start') console.error(`\n● ${e.call.function.name} ${e.call.function.arguments}`); },
 });
 console.log(`\n\n（共 ${messages.length} 条消息）`);

@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 
 const record = JSON.parse(readFileSync(new URL('./recorded/first-run.json', import.meta.url), 'utf8'));
-console.log(`模型 ${record.model}，${record.captured_at} 录制；问题：${record.prompt}\n`);
+console.log(`真实 API 录制：${record.model}，${record.captured_at}；问题：${record.prompt}\n`);
 
 console.log('| 请求 | 发送的消息 | finish | 模型这次回复了什么 | 随后执行的工具 |\n| --- | --- | --- | --- | --- |');
 record.requests.forEach((r: any, i: number) => {

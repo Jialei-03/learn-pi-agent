@@ -8,7 +8,8 @@
 //   @pi packages/agent/src/agent-loop.ts#runLoop      按名字摘录一个函数 / 类型
 //   @code mox/src/loop.ts#runLoop                     摘录本仓库的代码；mox/ 是 Mox-agent 仓库的子模块，链接指向它的固定提交
 //   @lab node labs/ch03/compare.ts truncated | md     构建时真正运行实验，把输出嵌进页面
-//   @trace node labs/ch01/trace.ts                    运行并生成可交互的消息回放
+//   @record node labs/ch01/show-real.ts | md          读取保存的记录，把其出处与本地运行区分开
+//   @trace node labs/ch01/trace-real.ts               生成可交互的消息回放
 //   @figure assets/xxx.png 说明文字                    插图；@figure pending 说明文字 显示待补插画
 //   ::: predict / ??? / :::                           先预测再揭晓
 //   ::: interview 问题 / :::                           面试题（汇总到面试题库页面）
@@ -44,7 +45,7 @@ if (piHead !== PI.commit) throw new Error(`PI_SRC (${PI_SRC}) 位于 ${piHead}�
 
 const highlighter = await createHighlighter({
   themes: ['github-light', 'github-dark-dimmed'],
-  langs: ['ts', 'js', 'json', 'bash', 'diff', 'markdown', 'yaml', 'text', 'jsonl'],
+  langs: ['ts', 'js', 'json', 'bash', 'diff', 'markdown', 'yaml', 'text', 'jsonl', 'python'],
 });
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -131,12 +132,23 @@ function renderExcerpt(kind: 'pi' | 'code', args: string, where: { slug: string;
       ? `https://github.com/Jialei-03/Mox-agent/blob/${moxHead}/${ex.file.slice(4)}#L${ex.start}-L${ex.end}`
       : `https://github.com/Jialei-03/learn-pi-agent/blob/main/${ex.file}#L${ex.start}-L${ex.end}`;
   if (kind === 'pi') citations.push({ chapter: where.slug, title: where.title, file: ex.file, start: ex.start, end: ex.end, url });
-  const badge = kind === 'pi' ? `<span class="src-badge pi">Pi ${PI.version}</span>` : '<span class="src-badge mox">mox</span>';
+  let source = `Pi ${PI.version}`;
+  if (kind === 'pi') {
+    if (ex.file.includes('/examples/extensions/')) source += ' · 上游扩展示例';
+    else if (ex.file.includes('/test/')) source += ' · 上游测试';
+    else if (ex.file.includes('/docs/') || ex.file.endsWith('README.md')) source += ' · 上游文档';
+  }
+  if (kind === 'code') {
+    if (ex.file.startsWith('mox/')) source = 'mox 客户端';
+    else if (ex.file.startsWith('extensions/')) source = '课程扩展示例';
+    else source = '课程仓库';
+  }
+  const badge = `<span class="src-badge ${kind}">${source}</span>`;
   const label = opts.title ? `<span class="src-title">${esc(decodeURIComponent(opts.title))}</span>` : '';
   const collapsed = opts.collapse === 'true' || (opts.collapse !== 'false' && lineCount > 60);
   return `<figure class="src ${kind}${collapsed ? ' collapsible collapsed' : ''}">
 <figcaption>${badge}<a class="src-path" href="${url}" target="_blank" rel="noopener">${esc(ex.file)}<span class="src-lines">:${ex.start}${ex.end > ex.start ? '–' + ex.end : ''}</span></a>${label}<button class="copy" type="button" aria-label="复制代码">复制</button></figcaption>
-${highlight(ex.code, langOf(ex.file), { start: ex.start, hl })}
+${highlight(ex.code, opts.lang ?? langOf(ex.file), { start: ex.start, hl })}
 ${collapsed ? `<button class="expand" type="button">展开全部 ${lineCount} 行</button>` : ''}
 </figure>`;
 }
@@ -176,14 +188,14 @@ function renderMixedOutput(output: string): string {
   return parts.join('\n');
 }
 
-function renderLab(args: string, where: string) {
+function renderLab(args: string, where: string, recorded: boolean) {
   const [command, mode = ''] = args.split('|').map(s => s.trim());
   const output = runLab(command, where).trimEnd();
   const body = mode === 'md'
     ? `<div class="lab-md">${md.render(output)}</div>`
     : renderMixedOutput(output);
   return `<figure class="lab">
-<figcaption><code class="lab-cmd"><span>$</span> ${esc(command)}</code><span class="lab-label">实际运行输出</span><button class="copy" type="button" data-copy="${esc(command)}">复制命令</button></figcaption>
+<figcaption><code class="lab-cmd"><span>$</span> ${esc(command)}</code><span class="lab-label">${recorded ? '历史录制 · 本地读取' : '本地运行输出'}</span><button class="copy" type="button" data-copy="${esc(command)}">复制命令</button></figcaption>
 ${body}
 </figure>`;
 }
@@ -222,7 +234,7 @@ function renderFigure(args: string, where: string) {
   return `<figure class="figure"><a href="../${src}" target="_blank" rel="noopener"><picture>${webp}<img src="../${src}" alt="${esc(caption)}" loading="lazy"></picture></a>${caption ? `<figcaption>${esc(caption)}</figcaption>` : ''}</figure>`;
 }
 const HAS_CWEBP = (() => { try { execFileSync('cwebp', ['-version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
-const usedAssets = new Set<string>(['assets/mox-illustrations/mox-learning-path.png']);
+const usedAssets = new Set<string>(['assets/course/ch01-harness.png']);
 
 
 // ── 分步动画图：@steps 命令输出 { title, frames: [{ note, mermaid }] } ──────
@@ -304,12 +316,12 @@ function preprocess(source: string, where: { slug: string; title: string }) {
       continue;
     }
 
-    const directive = line.match(/^@(pi|code|lab|trace|steps|figure|include)\s+(.+)$/);
+    const directive = line.match(/^@(pi|code|lab|record|trace|steps|figure|include)\s+(.+)$/);
     if (directive) {
       const [, kind, args] = directive;
       const html = kind === 'include' ? renderInclude(args.trim(), where.slug)
         : kind === 'pi' || kind === 'code' ? renderExcerpt(kind, args, where)
-        : kind === 'lab' ? renderLab(args, where.slug)
+        : kind === 'lab' || kind === 'record' ? renderLab(args, where.slug, kind === 'record')
         : kind === 'trace' ? renderTrace(args, where.slug)
         : kind === 'steps' ? renderStepsCommand(args, where.slug)
         : renderFigure(args, where.slug);
@@ -447,7 +459,7 @@ if (errors.length) {
   process.exit(1);
 }
 if (CHECK_ONLY) {
-  console.log(`检查通过：${pages.length} 个页面，${citations.length} 处 Pi 源码摘录，${interviews.length} 道面试题`);
+  console.log(`检查通过：${pages.length} 个页面，${citations.length} 处 Pi 源码摘录，${interviews.length} 个常见问题`);
   process.exit(0);
 }
 
@@ -475,4 +487,4 @@ mkdirSync(join(OUT, 'engineering'), { recursive: true });
 writeFileSync(join(OUT, 'engineering/architecture.canvas'), MAP.canvas);
 writeFileSync(join(OUT, 'engineering/engineering-map.md'), MAP.markdown);
 if (!ONLY) writeFileSync(join(OUT, 'static/search.json'), JSON.stringify(searchIndex));
-console.log(`已生成 ${relative(ROOT, OUT)}：${pages.length} 个页面，${citations.length} 处 Pi 源码摘录，${interviews.length} 道面试题`);
+console.log(`已生成 ${relative(ROOT, OUT)}：${pages.length} 个页面，${citations.length} 处 Pi 源码摘录，${interviews.length} 个常见问题`);
