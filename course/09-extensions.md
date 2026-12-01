@@ -67,7 +67,14 @@ Pi 仓库里有一个很短的真实扩展，提供名叫 `hello` 的工具。�
 
 ## 工具执行前后，扩展能改什么
 
-@figure assets/course/ch09-extensions.png 扩展在 Pi 发布事件的位置接入一次运行
+```mermaid
+flowchart LR
+  A["Agent 已校验参数"] --> B["Pi 发布 tool_call"]
+  B -->|放行| C["执行工具"]
+  B -->|返回 block| E["生成错误结果"]
+  C --> D["Pi 发布 tool_result"]
+  D --> F["整理结果交回模型"]
+```
 
 Pi 把 Agent 循环的 `beforeToolCall` 接到 `AgentSession._beforeToolCall`，后者把工具名、调用 ID、已经校验的参数装进 `tool_call` 事件。多个扩展监听同一事件时，分发器按快照中的顺序逐个等待。一旦收到 `{ block: true, reason: ... }` 就提前返回。循环将拒绝原因装进错误结果，原工具的 `execute` 不会被调用。
 

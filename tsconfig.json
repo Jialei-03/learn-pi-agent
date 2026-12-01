@@ -13,11 +13,11 @@
     "types": [
       "node"
     ],
-    "erasableSyntaxOnly": true
+    "erasableSyntaxOnly": true,
+    "allowJs": true
   },
   "include": [
-    "mox/**/*.ts",
-    "extensions/**/*.ts",
-    "evals/**/*.ts"
+    "site/*.ts",
+    "course/syllabus.ts"
   ]
 }

@@ -309,6 +309,12 @@
 1055	details: { readFiles, modifiedFiles } as CompactionDetails,	文件列表另存为结构化详情，调用方不必再从摘要文本解析路径。
 
 @ packages/coding-agent/src/core/compaction/utils.ts
+67	export function computeFileLists(fileOps: FileOperations): { readFiles: string[]; modifiedFiles: string[] } {	接收追踪文件操作所得的集合，并声明返回对象有 readFiles 和 modifiedFiles 两个字符串数组。
+68	const modified = new Set([...fileOps.edited, ...fileOps.written]);	分别展开 edited、written 两个集合后重新建立 Set，同一路径同时编辑和写入也只保留一份。
+69	const readOnly = [...fileOps.read].filter((f) => !modified.has(f)).sort();	将 read 集合展开为数组，过滤掉在修改集合中出现的路径，再把只读路径按默认排序整理。
+70	const modifiedFiles = [...modified].sort();	将去重后的修改路径展开为数组并排序，使输出顺序稳定。
+71	return { readFiles: readOnly, modifiedFiles };	readFiles 键使用刚算出的 readOnly；modifiedFiles 使用对象属性简写，直接取同名变量。
+72	}	两份清单已计算完成，调用它的压缩函数可据此产生标签和结构化详情。
 93	/** Maximum characters for a tool result in serialized summaries. */	注释限定这个长度上限适用于摘要转写里的单条工具结果。
 94	const TOOL_RESULT_MAX_CHARS = 2000;	将上限定为 2000，按 JS 字符串长度计算，跟模型计费的 token 是不同单位。
 96	/**	从这里开始文档注释，说明 truncateForSummary 如何裁剪供摘要使用的文本。
@@ -399,6 +405,10 @@
 635	return extension;	返回已经装载并提交注册的扩展对象。
 
 @ packages/coding-agent/src/core/extensions/runner.ts
+1054	try {	进入这个监听者专属的异常处理区，后续可以把失败归到相应扩展和事件。
+1055	const handlerResult = (await handler(event, ctx)) as BoundaryResult | undefined;	等待当前监听者返回。as 是类型断言，监听者可以交回 BoundaryResult 对象，也可以省略返回值。
+1056	if (handlerResult?.entries !== undefined) entries = handlerResult.entries;	只有结果对象明确给出 entries 才整体替换候选条目数组；字段缺省时保留前一位监听者的条目。
+1057	if (handlerResult?.continue !== undefined) shouldContinue = handlerResult.continue;	检验值是否为 undefined，因此明确的 false 也会覆盖当前续跑标志。
 1190	async emitToolResult(event: ToolResultEvent): Promise<ToolResultEventResult | undefined> {	这个异步分发器接收工具已执行完的事件，返回扩展对结果的修改，也可能没有修改。
 1191	const ctx = this.createContext();	为这次分发创建扩展可使用的会话上下文。
 1192	const currentEvent: ToolResultEvent = { ...event };	用展开语法浅复制事件的外层属性，使后续监听者看到逐步修改的这一份对象。
@@ -934,6 +944,14 @@
 453	}	右花括号与第 450 行配对，结束 else 分支（上面的判断“查找得到了之前存在的 existing 记录”未满足）。
 
 @ packages/coding-agent/src/core/system-prompt.ts
+79	function renderProjectContext(contextFiles: Array<{ path: string; content: string }>): string {	接收含 path、content 两个字符串字段的文件数组，返回可放进 project_context 小节的一段文字。
+80	return [	先造一个字符串数组，数组首项是说明文字，后面每个元素对应一份已加载的文件。
+81	"Project-specific instructions and guidelines:",	这是模型将读到的英文提示，指明后面跟随的是当前项目的具体约定。
+82	...contextFiles.map(	map 遍历上下文文件，前面的展开运算符把每份文件生成的标签作为数组中的一个元素。
+83	({ path, content }) => `<project_instructions path="${path}">\n${content}\n</project_instructions>`,	箭头函数解构一项文件，模板字符串将路径写进标签属性，将文件正文写在起止标签之间。
+84	),	结束这次 map 调用，生成的各个标签会按传入的文件顺序排列。
+85	].join("\n\n");	join 在说明和每份文件之间插入两个换行，将数组合并成模型能接收的一段系统提示。
+86	}	项目上下文已渲染完成，调用者可以把返回的文字放入 project_context 小节。
 151	const promptSections: Record<string, string> = {};	新建一个字符串到字符串的字典，通过键把提示词分成可独立更新的小节。
 152	if (customPrompt) {	检查是否存在非空的自定义提示开头。
 153	promptSections.preamble = customPrompt;	用调用方的自定义文字填入 preamble，作为系统提示的开篇。

@@ -1,0 +1,1203 @@
+{
+  "kind": "pi-cli-http-and-events",
+  "recordedAt": "2026-12-01T17:46:42.019Z",
+  "piVersion": "1.5.0",
+  "piCommit": "f9a26365568127461c47a07a37dcb42c140a3ac5",
+  "provider": "course-minimax",
+  "model": "MiniMax-M3.1-Flash",
+  "api": "openai-completions",
+  "endpointType": "configured HTTPS gateway",
+  "prompt": "请先用 read 工具读取 README.md 从第 13 行起的 3 行，再根据这几行用一句中文说明 Pi 是什么。",
+  "fixture": {
+    "file": "README.md",
+    "commit": "f9a26365568127461c47a07a37dcb42c140a3ac5",
+    "sha256": "69cb1e626257bd68d041f05513815e426717a843ddc0e7706802865ec7fd898c"
+  },
+  "capture": {
+    "request": "Actual HTTP JSON body. Local paths replaced. No request headers.",
+    "response": "Allowlisted fields decoded from SSE data records. Reasoning content withheld. Not raw bytes.",
+    "pi": "Selected Pi CLI JSON events. Repeated payloads at turn_end and agent_end omitted."
+  },
+  "requests": [
+    {
+      "n": 1,
+      "body": {
+        "model": "MiniMax-M3.1-Flash",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.\n\n<tools>\n- read: Read file contents\n\nAdditional tools may be available.\n</tools>\n\n<rules>\n- Use read to examine files instead of cat or sed.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>\n\n<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /work/learn-pi-agent/node_modules/@earendil-works/pi-coding-agent/README.md\n- Additional docs: /work/learn-pi-agent/node_modules/@earendil-works/pi-coding-agent/docs\n- Examples: /work/learn-pi-agent/node_modules/@earendil-works/pi-coding-agent/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>\n\n<cwd>\n/work/project\n</cwd>"
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "请先用 read 工具读取 README.md 从第 13 行起的 3 行，再根据这几行用一句中文说明 Pi 是什么。"
+              }
+            ]
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_completion_tokens": 16384,
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "read",
+              "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+              "parameters": {
+                "type": "object",
+                "required": [
+                  "path"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "description": "Path to the file to read (relative or absolute)"
+                  },
+                  "offset": {
+                    "type": "number",
+                    "description": "Line number to start reading from (1-indexed)"
+                  },
+                  "limit": {
+                    "type": "number",
+                    "description": "Maximum number of lines to read"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "contentType": "text/event-stream",
+        "chunks": [
+          {
+            "id": "075e3b027830c84a62454ae1546a85af",
+            "object": "chat.completion.chunk",
+            "created": 1796147202,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b027830c84a62454ae1546a85af",
+            "object": "chat.completion.chunk",
+            "created": 1796147202,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": "I'll"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b027830c84a62454ae1546a85af",
+            "object": "chat.completion.chunk",
+            "created": 1796147202,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": " read that"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b027830c84a62454ae1546a85af",
+            "object": "chat.completion.chunk",
+            "created": 1796147202,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": " section"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b027830c84a62454ae1546a85af",
+            "object": "chat.completion.chunk",
+            "created": 1796147202,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": " of the"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b027830c84a62454ae1546a85af",
+            "object": "chat.completion.chunk",
+            "created": 1796147202,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": " README."
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b027830c84a62454ae1546a85af",
+            "object": "chat.completion.chunk",
+            "created": 1796147202,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "id": "call_01a232b74bde721796ad2c95",
+                      "type": "function",
+                      "function": {
+                        "name": "read",
+                        "arguments": ""
+                      },
+                      "index": 0
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b027830c84a62454ae1546a85af",
+            "object": "chat.completion.chunk",
+            "created": 1796147202,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "{"
+                      },
+                      "index": 0
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b027830c84a62454ae1546a85af",
+            "object": "chat.completion.chunk",
+            "created": 1796147202,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "\"path\":\"README.md"
+                      },
+                      "index": 0
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b027830c84a62454ae1546a85af",
+            "object": "chat.completion.chunk",
+            "created": 1796147202,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "\""
+                      },
+                      "index": 0
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b027830c84a62454ae1546a85af",
+            "object": "chat.completion.chunk",
+            "created": 1796147202,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": ",\"offset\":13"
+                      },
+                      "index": 0
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b027830c84a62454ae1546a85af",
+            "object": "chat.completion.chunk",
+            "created": 1796147202,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": ",\"limit\":3"
+                      },
+                      "index": 0
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b027830c84a62454ae1546a85af",
+            "object": "chat.completion.chunk",
+            "created": 1796147202,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "function": {
+                        "arguments": "}"
+                      },
+                      "index": 0
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b027830c84a62454ae1546a85af",
+            "object": "chat.completion.chunk",
+            "created": 1796147202,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant"
+                },
+                "finish_reason": "tool_calls"
+              }
+            ]
+          },
+          {
+            "id": "075e3b027830c84a62454ae1546a85af",
+            "object": "chat.completion.chunk",
+            "created": 1796147202,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": {
+              "total_tokens": 1063,
+              "total_characters": 0,
+              "prompt_tokens": 1009,
+              "completion_tokens": 54,
+              "completion_tokens_details": {
+                "reasoning_tokens": 0
+              },
+              "prompt_tokens_details": {
+                "cached_tokens": 128
+              }
+            },
+            "choices": []
+          }
+        ],
+        "doneMarker": true
+      }
+    },
+    {
+      "n": 2,
+      "body": {
+        "model": "MiniMax-M3.1-Flash",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.\n\n<tools>\n- read: Read file contents\n\nAdditional tools may be available.\n</tools>\n\n<rules>\n- Use read to examine files instead of cat or sed.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>\n\n<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /work/learn-pi-agent/node_modules/@earendil-works/pi-coding-agent/README.md\n- Additional docs: /work/learn-pi-agent/node_modules/@earendil-works/pi-coding-agent/docs\n- Examples: /work/learn-pi-agent/node_modules/@earendil-works/pi-coding-agent/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>\n\n<cwd>\n/work/project\n</cwd>"
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "请先用 read 工具读取 README.md 从第 13 行起的 3 行，再根据这几行用一句中文说明 Pi 是什么。"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": "I'll read that section of the README.",
+            "tool_calls": [
+              {
+                "id": "call_01a232b74bde721796ad2c95",
+                "type": "function",
+                "function": {
+                  "name": "read",
+                  "arguments": "{\"path\":\"README.md\",\"offset\":13,\"limit\":3}"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "content": "# Pi\n\nPi is a minimal, extensible agent harness that you can make your own.\n\n[192 more lines in file. Use offset=16 to continue.]",
+            "tool_call_id": "call_01a232b74bde721796ad2c95"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_completion_tokens": 16384,
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "read",
+              "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+              "parameters": {
+                "type": "object",
+                "required": [
+                  "path"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "description": "Path to the file to read (relative or absolute)"
+                  },
+                  "offset": {
+                    "type": "number",
+                    "description": "Line number to start reading from (1-indexed)"
+                  },
+                  "limit": {
+                    "type": "number",
+                    "description": "Maximum number of lines to read"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "contentType": "text/event-stream",
+        "chunks": [
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "reasoning_content": "[redacted]"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "reasoning_content": "[redacted]"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "reasoning_content": "[redacted]"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "reasoning_content": "[redacted]"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "reasoning_content": "[redacted]"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "reasoning_content": "[redacted]"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "reasoning_content": "[redacted]"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "reasoning_content": "[redacted]"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "reasoning_content": "[redacted]"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "reasoning_content": "[redacted]"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "reasoning_content": "[redacted]"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "reasoning_content": "[redacted]"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "reasoning_content": "[redacted]"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "reasoning_content": "[redacted]"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": "读取"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": "到的内容"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": "（README.md 第 "
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": "13–15 行）：\n\n```\n#"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": " Pi\n\nPi is a minimal, extensible"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": " agent harness that you can make your own"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": ".\n```\n\n**"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": "一句话说明：**"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": " Pi 是一个极简且"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": "可扩展的智能体（"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": "Agent"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": "）运行框架，你可以"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": "基于它自行"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": "定制"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": "打造属于自己的"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": "版本。"
+                }
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": null,
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant"
+                },
+                "finish_reason": "stop"
+              }
+            ]
+          },
+          {
+            "id": "075e3b03b2375e1829bf7f0d8c06a1f0",
+            "object": "chat.completion.chunk",
+            "created": 1796147203,
+            "model": "MiniMax-M3.1-Flash",
+            "usage": {
+              "total_tokens": 1220,
+              "total_characters": 0,
+              "prompt_tokens": 1109,
+              "completion_tokens": 111,
+              "completion_tokens_details": {
+                "reasoning_tokens": 46
+              },
+              "prompt_tokens_details": {
+                "cached_tokens": 1009
+              }
+            },
+            "choices": []
+          }
+        ],
+        "doneMarker": true
+      }
+    }
+  ],
+  "events": [
+    {
+      "type": "agent_start"
+    },
+    {
+      "type": "turn_start"
+    },
+    {
+      "type": "message_end",
+      "message": {
+        "role": "system",
+        "content": "",
+        "sections": {
+          "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+          "tools": "<tools>\n- read: Read file contents\n\nAdditional tools may be available.\n</tools>",
+          "rules": "<rules>\n- Use read to examine files instead of cat or sed.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+          "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /work/learn-pi-agent/node_modules/@earendil-works/pi-coding-agent/README.md\n- Additional docs: /work/learn-pi-agent/node_modules/@earendil-works/pi-coding-agent/docs\n- Examples: /work/learn-pi-agent/node_modules/@earendil-works/pi-coding-agent/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+          "cwd": "<cwd>\n/work/project\n</cwd>"
+        },
+        "timestamp": 1796147202414,
+        "toolsAdded": [
+          {
+            "name": "read",
+            "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+            "parameters": {
+              "type": "object",
+              "required": [
+                "path"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Path to the file to read (relative or absolute)"
+                },
+                "offset": {
+                  "type": "number",
+                  "description": "Line number to start reading from (1-indexed)"
+                },
+                "limit": {
+                  "type": "number",
+                  "description": "Maximum number of lines to read"
+                }
+              }
+            },
+            "constrainedSampling": {
+              "type": "json_schema",
+              "strict": "prefer"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "message_end",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "请先用 read 工具读取 README.md 从第 13 行起的 3 行，再根据这几行用一句中文说明 Pi 是什么。"
+          }
+        ],
+        "timestamp": 1796147202413
+      }
+    },
+    {
+      "type": "message_end",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "I'll read that section of the README."
+          },
+          {
+            "type": "toolCall",
+            "id": "call_01a232b74bde721796ad2c95",
+            "name": "read",
+            "arguments": {
+              "path": "README.md",
+              "offset": 13,
+              "limit": 3
+            }
+          }
+        ],
+        "api": "openai-completions",
+        "provider": "course-minimax",
+        "model": "MiniMax-M3.1-Flash",
+        "usage": {
+          "input": 881,
+          "output": 54,
+          "cacheRead": 128,
+          "cacheWrite": 0,
+          "reasoning": 0,
+          "totalTokens": 1063,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 1796147202440,
+        "responseId": "075e3b027830c84a62454ae1546a85af",
+        "rawStopReason": "tool_calls",
+        "durationMs": 1117,
+        "thinkingLevel": "off"
+      }
+    },
+    {
+      "type": "tool_execution_start",
+      "toolCallId": "call_01a232b74bde721796ad2c95",
+      "toolName": "read",
+      "args": {
+        "path": "README.md",
+        "offset": 13,
+        "limit": 3
+      }
+    },
+    {
+      "type": "tool_execution_end",
+      "toolCallId": "call_01a232b74bde721796ad2c95",
+      "toolName": "read",
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "# Pi\n\nPi is a minimal, extensible agent harness that you can make your own.\n\n[192 more lines in file. Use offset=16 to continue.]"
+          }
+        ],
+        "structuredContent": "# Pi\n\nPi is a minimal, extensible agent harness that you can make your own.\n\n[192 more lines in file. Use offset=16 to continue.]"
+      },
+      "isError": false,
+      "durationMs": 2
+    },
+    {
+      "type": "message_end",
+      "message": {
+        "role": "toolResult",
+        "toolCallId": "call_01a232b74bde721796ad2c95",
+        "toolName": "read",
+        "content": [
+          {
+            "type": "text",
+            "text": "# Pi\n\nPi is a minimal, extensible agent harness that you can make your own.\n\n[192 more lines in file. Use offset=16 to continue.]"
+          }
+        ],
+        "isError": false,
+        "durationMs": 2,
+        "timestamp": 1796147203562
+      }
+    },
+    {
+      "type": "turn_end"
+    },
+    {
+      "type": "turn_start"
+    },
+    {
+      "type": "message_end",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "[redacted]"
+          },
+          {
+            "type": "text",
+            "text": "读取到的内容（README.md 第 13–15 行）：\n\n```\n# Pi\n\nPi is a minimal, extensible agent harness that you can make your own.\n```\n\n**一句话说明：** Pi 是一个极简且可扩展的智能体（Agent）运行框架，你可以基于它自行定制打造属于自己的版本。"
+          }
+        ],
+        "api": "openai-completions",
+        "provider": "course-minimax",
+        "model": "MiniMax-M3.1-Flash",
+        "usage": {
+          "input": 100,
+          "output": 111,
+          "cacheRead": 1009,
+          "cacheWrite": 0,
+          "reasoning": 46,
+          "totalTokens": 1220,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "stop",
+        "timestamp": 1796147203564,
+        "responseId": "075e3b03b2375e1829bf7f0d8c06a1f0",
+        "rawStopReason": "stop",
+        "durationMs": 1161,
+        "thinkingLevel": "off"
+      }
+    },
+    {
+      "type": "turn_end"
+    },
+    {
+      "type": "agent_end"
+    },
+    {
+      "type": "agent_settled",
+      "aborted": false
+    }
+  ]
+}

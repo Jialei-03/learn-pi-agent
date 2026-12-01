@@ -1,115 +1,71 @@
 ---
-motto: 读一个钩子，要找到它挂在哪个时刻，以及宿主收到结果后究竟做了什么。
+motto: 一个钩子能改变什么，取决于 Pi 在执行到哪一步时等待它的返回值。
 learn:
-  - 在上游事件类型中定位工具执行前、执行后和运行结束前这三个位置
-  - 读懂课程适配器如何将 Pi 事件经标准输入交给外部程序
-  - 从一份真实脚本看懂 Stop 如何让 Agent 多走一轮
+  - 跟一次真实的 RPC 会话切换，看扩展如何取消操作
+  - 分清工具执行前的阻止、执行后的结果处理和最终空闲通知
+  - 读懂多个处理函数如何依次传递状态，以及何时允许再次请求模型
 prereq: 第 4、9 章
 time: 25 分钟
 ---
 
-假设助手最后只说了“改完了”。产品希望在结束前提醒它说明测试结果。把这句话写进系统提示，模型有机会照做；把检查接在宿主结束一次运行的代码上，Pi 就会在确定的时刻运行检查。这里要分清两层：**Pi 上游提供扩展事件，本课的 hooks 扩展把其中六种行为接成了外部命令协议。** 文中 `Stop`、`PreToolUse` 和 `hooks.json` 属于这个适配器。只安装原版 Pi 不会自动运行这些配置。
+## 先看一次真的「取消新会话」
 
-## Pi 还来得及改变什么
-
-对照同一轮请求中可能经历的三个位置：
-
-| Pi 事件 | 本课的命令钩子 | 此时还可以做什么 |
-| --- | --- | --- |
-| `tool_call` | `PreToolUse` | 检查已经校验的参数，阻止调用或在执行前调整参数 |
-| `tool_result` | `PostToolUse` | 改变呈现给模型的结果、补充上下文；工具发生过的写入已在磁盘上 |
-| `agent_before_settle` | `Stop` | 在运行最终结束前补入记录、要求再发一次模型请求 |
-
-Pi 给最后一个事件定义了真实的返回结构。看 `BoundaryResult` 中两个带问号的字段：`entries?` 是可选的条目数组，`continue?` 是可选的布尔值。处理函数可以只提供自己要修改的部分。`agent_settled` 则是后续的最终通知，适合显示“已完成”；要续跑得使用更早的事件。
-
-@pi packages/coding-agent/src/core/extensions/types.ts#L1035-L1053
-
-一个完全在进程内运行的上游例子是 `confirm-destructive.ts`。它在 `session_before_switch` 收到事件，询问用户，再通过 `{ cancel: true }` 让 Pi 取消切换。这里没有配置文件或外部命令，事件和返回值直接连接到 Pi 的决定。
+Pi 的上游示例 `confirm-destructive.ts` 在新建、切换会话之前询问用户。它通过 `pi.on("session_before_switch", handler)` 注册处理函数。`on` 用事件名记住这个函数，等用户真的要求切换时，宿主 Pi 才调用它。
 
 @pi packages/coding-agent/examples/extensions/confirm-destructive.ts#L10-L25
 
-## 一次事件怎样送到外部脚本
+在空的临时目录中，以 v1.5.0 的官方 `pi` 运行 `pi --offline --no-approve --no-extensions --no-session --mode rpc -e <示例的绝对路径>`。这里的路径指向上游的 `packages/coding-agent/examples/extensions/confirm-destructive.ts`。关闭自动发现后，`-e` 仍显式加载这个示例。通过标准输入发出 `get_state`、`new_session`、再次 `get_state`，在中间回答一次确认框，全程没有发送模型提示。下表是此次运行直接读到的字段。
 
-课程适配器先在 `session_start` 加载用户目录的配置。只有当前项目已获信任时，才一并加载项目的 `.pi/hooks.json`。适配器按事件名找到匹配的命令。对一次工具事件，输入包括工作目录、会话 ID、工具名称、参数和本次工具调用的 ID。
+| 按发生顺序 | 输入或实际返回 | 意味着什么 |
+| --- | --- | --- |
+| 1 | 先发 `get_state`，保存返回的 `sessionId` | 给后面的比较留一个基准 |
+| 2 | 发 `new_session`；Pi 输出 `extension_ui_request`，`method` 为 `confirm`，标题为 `Clear session?` | 宿主正在等待扩展的异步结果 |
+| 3 | 将该 UI 请求的 ID 原样放回 `extension_ui_response`，传 `confirmed: false` | RPC 客户端替终端里的用户选择取消 |
+| 4 | Pi 发出通知 `Clear cancelled`；命令响应为 `success: true`，`data.cancelled: true` | Pi 正常处理了命令，切换操作被取消 |
+| 5 | 第二次 `get_state` 的 `sessionId` 与第一次相同 | 仍在原会话中 |
 
-@code extensions/hooks/index.ts#L25-L44
+源码中，`if (!ctx.hasUI) return` 会跳过询问。这次 RPC 模式可以通过协议请求客户端显示界面，所以进入了确认分支。`await ctx.ui.confirm(...)` 最终拿到布尔值；`ctx.ui.notify(...)` 只发通知，真正改变切换结果的是接下来的 `return { cancel: true }`。响应里的 `success` 和 `cancelled` 回答不同的问题，这也是为什么两者同时为真。[RPC 的 new_session 分支](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/coding-agent/src/modes/rpc/rpc-mode.ts#L435-L442)
 
-@code extensions/hooks/index.ts#L67-L78
+## 做同一件事前后，扩展分别能改变什么？
 
-代码中的 `tool_use_id: event.toolCallId` 是给**同一个值换字段名**。这是为了让外部命令按适配器支持的协议读取数据。与第 12 章 MCP 客户端另造一个 JSON-RPC 请求 ID 的情况不同，这里没有生成新编号。
-
-`runCommand` 启动子进程，把事件对象序列化成 JSON 写到 stdin，从 stdout 和 stderr 收集结果。`child.stdin.end(...)` 同时表示这次输入发送完毕，外部脚本可以读到结尾再解析。一项事件可匹配多条命令，`runHooks` 按命令去重，用 `Promise.all` 等待它们都完成。多个命令之间没有“前一个执行完才能启动下一个”的顺序保证。
-
-@code extensions/hooks/protocol.ts#runCommand collapse=true
-
-@code extensions/hooks/protocol.ts#runHooks
-
-### 钩子改了 limit，工具为什么会用新值？
-
-从一个只读例子看两个参数体系。本地调用本课适配器的 `toClaudeTool` 和 `fromClaudeInput`，用 `/project` 作工作目录，让一个前置钩子把单次读取的行数从 20 调到 2。这两个函数只转换数据，这一步没有打开文件。
-
-| 参数走到哪里 | 这一层拿到的值 |
-| --- | --- |
-| Pi 的 `read` 请求 | `{"path":"README.md","offset":4,"limit":20}` |
-| 外部钩子收到的 `tool_input`（工具名为 `Read`） | `{"file_path":"/project/README.md","offset":4,"limit":20}` |
-| 钩子在 `updatedInput` 中交回完整参数，把 `limit` 改成 2；适配器翻译回 Pi 格式 | `{"path":"/project/README.md","offset":4,"limit":2}` |
-
-@code extensions/hooks/index.ts#L79-L84
-
-`Object.assign(input, next)` 会把 `next` 的键值写回原对象。前一行先删光这个对象的旧键，两步加在一起，类似 Python 的 `input_dict.clear()` 后接 `input_dict.update(next_dict)`。保留对象身份很重要：Agent 循环把校验后的 `validatedArgs` 交给钩子，会话层将它原样放进 `event.input`。改变这个对象里的 `limit` 后，同一对象随后又作为工具的参数使用。若钩子只交回 `{"limit":2}`，原来的路径也会随旧键一起被清掉。因此这个适配器要求 `updatedInput` 携带这次工具调用所需的完整参数。
+| Pi 事件 | 处理函数取得的现场 | 返回值影响哪里 |
+| --- | --- | --- |
+| `session_before_switch` | 新建或恢复会话的原因 | `cancel: true` 保留当前会话 |
+| `tool_call` | 已校验的工具名和参数 | 可修改传给工具的参数，也可返回 `block: true` 使本次调用以错误结果结束 |
+| `tool_result` | 工具已经产生的结果 | 可替换结果中的内容、详情或错误标记；磁盘上的写入已经发生 |
+| `agent_before_settle` | 整次运行的结局、已有候选条目和当前上下文 | 可追加条目、请求再进行一次模型调用 |
+| `agent_settled` | 自动收尾已经结束 | 可通知界面或记日志 |
 
 @pi packages/coding-agent/src/core/agent-session.ts#L683-L690
+
+读工具执行前后这两段源码。循环先验证参数，接着用同一个准备好的参数对象构造回调上下文。扩展处理结束后，循环把这些参数传给工具的 `execute`。在 Python 里也能遇到这种现象：如果两个变量引用同一个字典，其中一方对字典内的键赋值，另一方随后读取这个键就会看到变化。
 
 @pi packages/agent/src/agent-loop.ts#L734-L745
 
 @pi packages/agent/src/agent-loop.ts#L774-L779
 
-## 一份现成的 Stop 脚本如何续跑
+若前置处理返回了阻止理由，循环会走[第 14 章](14-permissions.md)中的提前返回分支，连 `execute` 都不会调用。选择事件时可以先问一句「现在这个动作已经发生了吗？」。阻止一次写入要在执行前作决定，向模型补充文件已写入的结果则可以在执行后处理。
 
-本仓库有一份很小的外部脚本，正好可以从头读到尾。
+## 两个扩展都监听收尾，谁的值生效？
 
-@code labs/fixtures/hooks/require-tests.mjs
+@pi packages/coding-agent/src/core/extensions/types.ts#L1035-L1053
 
-`for await (const chunk of process.stdin)` 类似 Python 的 `async for chunk in stream`，可以分几次接收输入。攒齐后，`JSON.parse(raw)` 把文本转成对象，`const { stop_hook_active, last_assistant_message } = ...` 从对象取出两个同名字段。脚本检查上一条助手文字。第一次收尾而且文字未提到测试通过时，它向 stdout 写一条带 `decision` 和 `reason` 的 JSON。
+`entries?: ...` 和 `continue?: boolean` 的问号表示两个字段都可以省略。Pi 的 `emitBoundary` 按顺序等待监听者，把当前的 `entries`、`continue` 和预览上下文放进下一个事件。每个处理函数只更新自己明确返回的字段。[上游事件分发循环](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/coding-agent/src/core/extensions/runner.ts#L1036-L1085)
 
-这份脚本实际检查的是**助手回复中的措辞**。它没有运行测试，也没有读取测试程序的退出码。若目的是判断测试真的通过，证据应来自测试进程或 CI 的结果。这一区别仅看“结束之前请先运行 npm test”那句提醒是看不出来的。
+@pi packages/coding-agent/src/core/extensions/runner.ts#L1054-L1057
 
-接下来轮到适配器解释脚本的输出。它订阅 `agent_before_settle`，取出 `verdict.block`，设置 `stopHookActive = true`，再返回已有条目加上一条解释以及 `continue: true`。`[...event.entries, 新条目]` 用 Python 可理解为 `[*entries, new_entry]`，得到一个新列表。
-
-@code extensions/hooks/index.ts#L103-L117
-
-Pi 的会话层将边界条目写入会话，再检查这些改动是否为继续请求提供了有效上下文。下一次收尾时，脚本看到 `stop_hook_active` 为真就放行。这个标记需要钩子配合读取；一个无条件要求继续的外部脚本仍可能导致重复调用。
+这里有一个很容易漏掉的 TypeScript 条件。`handlerResult?.continue !== undefined` 能区分“省略该字段”和“明确返回 false”。按这个条件推演，前一个监听者设为 `true` 后，后一个不提供该字段就保留 `true`；后一个给出 `false`，则会覆盖掉前面的值。`entries` 同样是用返回的数组整体替换，所以要保留已有条目时需要把它们一起带回去。
 
 @pi packages/coding-agent/src/core/agent-session.ts#L2039-L2061
 
-```mermaid
-sequenceDiagram
-  participant P as Pi 会话
-  participant E as hooks 扩展
-  participant H as 外部脚本
-  P->>E: agent_before_settle
-  E->>H: stdin 传入上一条助手文字和标记
-  H-->>E: stdout 给出 block 和理由
-  E-->>P: 附上一条说明，请求继续
-  P->>P: 检查上下文，再发模型请求
-```
-
-## 输入、输出和故障
-
-`PreToolUse` 分支可以返回阻止理由或要求确认。适配器只在有界面时询问；如果需要确认却无法取得确认，会返回 `block: true`。`PostToolUse` 此时已经拿到了执行结果，适合追加说明或改写给模型看的文字。
-
-@code extensions/hooks/index.ts#L87-L100
-
-查看故障要读适配器的 `interpret`。退出码 2 被解释为阻止，但不同事件的“阻止”有不同含义：执行前可以阻止工具，执行后只能把说明放入上下文。其他非零退出默认记为故障提示；配置了适配器自己的 `onFailure: "block"` 时，非零退出也进入阻止分支。stdout 的机器结果和 stderr 的诊断信息分开，便于程序判断和用户排查。
-
-@code extensions/hooks/protocol.ts#L93-L96
+回到会话层，Pi 先提交返回的条目、刷新等待写入的消息，再检查最终上下文。过程中用户中止了运行，就停止；请求继续但没有可继续的上下文，也会停止。只有请求续跑或已有排队消息，并且条件允许时，才再发一轮。因此只在最后的 `agent_settled` 订阅进度，不会让模型凭空多回答一句。
 
 ## 常见问题
 
-::: interview 为什么使用外部程序，而不直接写 TypeScript 回调？
-Pi 的回调可以直接读写事件对象。外部程序用 JSON 和退出状态同宿主交流，因此也可用 Python 或其他语言实现，代价是多一次进程启动、序列化和错误处理。本章的适配器只实现了源码列出的六类命令事件。
+::: interview 为什么点击“取消”之后，协议层的命令仍然成功？
+宿主成功执行了“尝试创建会话并询问用户”的流程，通过 data.cancelled 报告用户的选择。读取该操作的业务结果要看这个字段；是否真的停留在原会话还可通过前后两次 sessionId 验证。
 :::
 
-::: interview 刚做完一次写入，后置钩子说失败，文件会自动恢复吗？
-后置钩子能改变 Agent 下一步看到的结果，已经产生的文件变动需要单独处理。需要在写入前作决定的规则应接到执行前，系统级限制则由操作系统或隔离环境承担。
+::: interview 后置钩子把某次 edit 的结果改成错误，文件会恢复吗？
+tool_result 的返回值会影响会话和模型接下来看到的工具结果。文件修改发生在更早的 execute 阶段，恢复文件需要另一次真实的操作。
 :::

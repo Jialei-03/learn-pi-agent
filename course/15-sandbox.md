@@ -24,14 +24,13 @@ time: 25 分钟
 
 在终端里连续输入两条命令，通常是同一个 shell 接着执行。Pi 默认本地后端每次执行 `bash` 工具都会用 `spawn(..., { cwd, ... })` 启动一个子进程。`cd` 改的是这个子进程的工作目录。在同一条调用里，`&&` 后面的命令会看到变化；发起下一次工具调用时，Pi 会重新选择起始目录。
 
-用 Pi 1.5.0 导出的 `createBashTool` 和 `createReadTool` 做一次实际对照。在临时工作区放两份同名文件，根目录的 `title.txt` 写着「项目首页」，子目录 `docs/title.txt` 写着「文档首页」。两个工具都以工作区根目录创建，下面四次调用按顺序执行，没有向模型发送请求。
+在固定版本的 Pi 仓库根目录创建其官方 `createBashTool` 和 `createReadTool`。对现成的根目录 README 和评测包 README 连续执行以下只读调用，得到表中结果。没有启动模型，也没有新建测试文件。
 
-| 第几次 | 交给工具的内容 | 读到的文本 |
+| 调用 | 传入的命令或参数 | 实际结果 |
 | --- | --- | --- |
-| 1 · bash | `cd docs && cat title.txt` | 文档首页 |
-| 2 · bash | `cat title.txt` | 项目首页 |
-| 3 · read | `path: "title.txt"` | 项目首页 |
-| 4 · read | `path: "docs/title.txt"` | 文档首页 |
+| 第一次 bash | `cd packages/evals && head -n 1 README.md` | `# Pi evals` |
+| 第二次 bash | `sed -n '13p' README.md` | `# Pi`，根目录 README 的第 13 行 |
+| read | `path: "packages/evals/README.md", limit: 1` | 第一行是 `# Pi evals`，随后提示余下 129 行、可用 `offset=2` 接着读 |
 
 第 3 行还揭示了另一个容易忽略的细节。`read` 自己调用 `resolveReadPathAsync(path, ctx?.cwd || cwd)` 解析路径。其起点取决于本次调用上下文或创建工具时传入的目录。排查「读到了另一份同名文件」时，可以把工具请求里的相对路径和这个起点配在一起看。
 
@@ -66,18 +65,13 @@ time: 25 分钟
 
 远端版本先把本地坐标系中的路径转换成远端路径，然后通过 SSH 获取字节。工具名、输入结构和上层调用没有改变。示例也分别替换了 `write`、`edit`、`bash`，并处理人直接输入的 `!` 命令。**委派某个工具只覆盖该工具经过的路径。** 例如，一个在宿主进程里自行打开文件的扩展仍有自己的执行位置。
 
-## 同一个读取程序，操作系统可以给出两种结果
+## 在虚拟机里看到的 /workspace 到底是谁的目录？
 
-课程仓库把文件读写范围写成一份策略。用它在 macOS 上生成 Seatbelt 规则后，在临时目录中放了两个普通的测试文件，再用同一个系统程序 `/bin/cat` 各读取一次。这里没有模型参与。唯一变化是文件所在的位置是否被列入 `denyRead`。
+Gondolin 是上游提供的可选扩展示例。先看 `VM.create` 的 `vfs.mounts`。键 `[GUEST_WORKSPACE]` 是 JavaScript 的计算属性名，把常量值 `"/workspace"` 用作映射的键。值 `new RealFSProvider(localCwd)` 指向宿主机工作目录。由此可以顺着上面那份真实文件推演：以 Pi 仓库根目录启动这个扩展，访客机中的 `/workspace/packages/evals/README.md` 对应宿主项目的 `packages/evals/README.md`。这是依据挂载源码推导的路径；上表的输出来自本地后端。
 
-| 读取目标 | 程序退出码 | 实际结果 |
-| --- | --- | --- |
-| 工作区里的 `README.md` | 0 | 标准输出是预先写入的 `course fixture` |
-| 明确列入 `denyRead` 的测试文件 | 1 | 没有文件内容，标准错误报告 `Operation not permitted` |
+@pi packages/coding-agent/examples/extensions/gondolin/index.ts#L379-L396
 
-@code extensions/sandbox/policy.ts#seatbeltProfile
-
-这是课程扩展的 macOS 实测。Pi 默认本地后端本身并未自动加载这份策略。两行结果解释了审批和隔离为何可以各司其职：前者让工具决定是否启动程序，后者在程序运行时限制真正能取得的数据。
+创建 VM 后，示例先在访客机运行 `command -v bash || true`。探测到 Bash 路径便保存它，探测输出为空则用 `/bin/sh`。据此排查命令行为时，有两件独立的事可查：`cwd` 映射决定看到哪套文件，`shellPath` 决定哪一个程序解释命令。
 
 ## 容器、虚拟机和 QuickJS 分别包住什么
 
@@ -94,8 +88,6 @@ flowchart TD
 ```
 
 以修改工作区文件为例，普通 Docker 部署把 Pi、它加载的扩展和 shell 放进容器。若项目目录以可写方式挂载，容器内的修改仍会落到宿主文件。Gondolin 示例让 Pi 留在宿主机，再把内置工具和 `!` 命令交给微型虚拟机。选择隔离边界时，最好先画出实际执行文件操作的进程，再看暴露给它的挂载与凭证。
-
-@pi packages/coding-agent/examples/extensions/gondolin/index.ts#L379-L396
 
 还有一个名字相近的功能叫 **codemode**。模型提交一段 JavaScript，让它在 QuickJS 里调用已开放的工具、处理结果。脚本本身没有 Node 文件系统、网络或定时器。它通过 `tools` 或 `models` 接触外部能力。例如可在脚本里筛选工具返回的一份长日志，只把有关的一行输出给模型。已完成的工具副作用在脚本后续出错时仍然保留。
 

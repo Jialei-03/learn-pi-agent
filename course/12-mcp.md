@@ -2,7 +2,7 @@
 motto: 模型说要查什么，Pi 的 MCP 客户端负责把请求送到真正提供数据的服务。
 learn:
   - 区分模型工具调用和 Pi 到 MCP 服务器之间的第二次调用
-  - 从一次真实的进程通信看懂握手、工具列表、调用和响应 ID
+  - 用官方 Pi CLI 连接上游的 stdio 测试服务，看懂握手、工具发现和调用
   - 读懂 Promise、超时、进度通知以及对模型可见的工具范围
 prereq: 第 2、4、9 章
 time: 35 分钟
@@ -10,7 +10,16 @@ time: 35 分钟
 
 Pi 的 `read` 在本地读文件。如果任务变成“查一下工单里有没有人遇到过这个问题”，工单数据可能在另一个进程或远端服务。**MCP（Model Context Protocol）**规定客户端和服务之间如何说明“我能做什么”、怎样收请求和回结果。Pi 实现客户端，提供工具的一侧实现服务器。模型本身无需直接和工单服务器通信。
 
-@figure assets/course/ch12-mcp.png 宿主 Pi 通过 MCP 客户端发现并调用服务器提供的工具
+```mermaid
+sequenceDiagram
+  participant M as 模型 API
+  participant P as Pi 工具与 MCP 客户端
+  participant S as MCP 服务进程
+  M->>P: 工具调用和模型侧调用 ID
+  P->>S: tools/call 和 JSON-RPC 请求 ID
+  S-->>P: 同一请求 ID、结果内容
+  P-->>M: 带模型侧调用 ID 的工具结果
+```
 
 ## 先分清两次调用和两个 ID
 
@@ -46,17 +55,24 @@ Pi 的 `read` 在本地读文件。如果任务变成“查一下工单里有没
 
 @pi packages/coding-agent/src/extensions/mcp/index.ts#L398-L413
 
-## 顺着一段真实的进程通信读协议
+## 让 Pi 连接上游自己的 stdio 服务
 
-下面是课程中的本机观测。Pi 的 `McpClient` 通过标准输入和输出连接一个本地工单示例服务。中间进程逐行转发并记录了真实的 JSON-RPC 消息。工单数据是示例数据，整个过程没有访问 GitHub，也没有向模型发请求。输出里的“模型会看到”是脚本打印出可供模型使用的文本。
+Pi 仓库的 MCP 包包含一份用于测试传输的 `stdio-server.mjs`。它启动一个真实的本地子进程，在标准输入输出上收发 JSON-RPC，只提供一个将文本原样返回的 `echo` 工具。上游传输测试用它检验发现、调用、诊断输出和关闭连接。我们可以原样连接它，观察 Pi 真正发现了什么。[官方服务程序](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/mcp/test/fixtures/stdio-server.mjs) [官方传输测试](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/mcp/test/stdio.test.ts#L8-L28)
 
-@lab node labs/ch12/wire.ts
+实测使用 Pi v1.5.0 的 `pi mcp`，在一个空的工作目录中将环境变量 `PI_CODING_AGENT_DIR` 指向另一个空的临时目录。这样 `add` 写在临时目录的 `mcp.json`，不会触碰已有配置。把下表中的 `<服务文件>` 换成上游 `packages/mcp/test/fixtures/stdio-server.mjs` 的绝对路径，即可用同一套输入复查。
 
-读前三组消息就能看清顺序：
+| 执行顺序 | 实际返回中值得看的字段 |
+| --- | --- |
+| `pi mcp list --json` | `servers: []`、`errors: []`，当前没有配置服务 |
+| `pi mcp add upstream-stdio -- node <服务文件>` | Pi 报告已添加名为 `upstream-stdio` 的全局服务，写入上述临时配置目录 |
+| 再执行 `pi mcp list --json` | 服务状态是 `connected`，`tools` 数组是 `["echo"]`，呈现方式是 `codemode`，`errors` 仍为空 |
+| 使用同版本 `McpClient` 与 `StdioTransport` 连接同一文件，执行上游测试中的 `client.callTool("echo", { text: "hello" })` | 返回 `content: [{ type: "text", text: "hello" }]`；调用 `client.close()` 后连接状态为 `closed` |
 
-1. **建立连接。** 客户端发出 `initialize`，服务端带同一个 ID 回协议版本、能力和服务信息。Pi 校验版本后再发送 `notifications/initialized`。通知没有 ID，对方无需回复。
-2. **发现工具。** 客户端发出 `tools/list`，取到每个工具的名字、描述和 `inputSchema`。有些服务分多页返回；Pi 沿 `nextCursor` 继续取，游标重复会报错，避免一直请求同一页。
-3. **调用工具。** `tools/call` 的参数同时带工具名 `search_issues` 和业务参数 `query`。服务端的 `content` 包含一段文本，`structuredContent` 还可给程序提供结构化数据。这次输出中出现的 #42 是示例工单号，和请求 #3 也没有关系。
+前三行走的是 CLI 的服务管理入口；第四行直接调用官方客户端。两条路径都实际启动了上游测试服务，没有模型参与。现在可以把观察到的结果对回协议顺序。
+
+1. **握手**。客户端发送 `initialize`，服务回复协议版本、能力和自身信息。客户端检查返回的版本，然后发 `notifications/initialized`；通知不占待回复的请求号。
+2. **发现**。`tools/list` 返回 `echo` 的说明和输入结构。可分页的服务还有 `nextCursor`，Pi 会据此继续读取，并防止同一个游标无限循环。
+3. **执行**。`tools/call` 带原始工具名 `echo` 和对象 `{ text: "hello" }`。服务回传这次请求的 ID 和结果。这里 `hello` 来自传入的参数，没有对话模型在猜回复。
 
 @pi packages/mcp/src/client.ts#L235-L245
 

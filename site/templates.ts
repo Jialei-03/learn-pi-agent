@@ -10,10 +10,6 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 const num = (n: number) => String(n).padStart(2, '0');
 const REPO = 'https://github.com/Jialei-03/learn-pi-agent';
 
-export function moxMark(size = 28) {
-  return `<svg class="mox-mark" width="${size}" height="${size}" viewBox="0 0 64 64" aria-hidden="true"><circle cx="30" cy="6" r="4" fill="var(--signal)"/><path d="M30 10v6" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><rect x="8" y="16" width="44" height="42" rx="19" fill="var(--paper)" stroke="currentColor" stroke-width="3.5"/><ellipse cx="30" cy="35" rx="15" ry="10.5" fill="currentColor"/><ellipse cx="24.5" cy="35" rx="2.8" ry="4" fill="var(--paper)"/><ellipse cx="35.5" cy="35" rx="2.8" ry="4" fill="var(--paper)"/><rect x="49" y="30" width="11" height="13" rx="3.5" fill="currentColor"/><path d="M52.5 34l4 5M56.5 34l-4 5" stroke="var(--signal)" stroke-width="1.8" stroke-linecap="round"/></svg>`;
-}
-
 export interface PageMeta {
   chapter: ChapterInfo & { part: PartInfo };
   frontmatter: Record<string, string | string[]>;
@@ -123,7 +119,7 @@ ${pager}
   return head(`${num(chapter.n)} ${chapter.title} · Learn Pi Agent`, chapter.summary, '../') + shell('../', chapter.slug, main, toc);
 }
 
-export function homePage() {
+export function homePage(run: { model: string; requests: number; tool: string; path: string; offset: number; limit: number; id: string }) {
   const total = chapters.length;
   const roadmap = parts.map(part => `<section class="road-part">
     <h3>${esc(part.title)}<small>${esc(part.subtitle)}</small></h3>
@@ -145,11 +141,18 @@ export function homePage() {
       <a class="btn-link" href="chapters/00-course-map.html">先看课程地图 →</a>
     </div>
   </div>
-  <figure class="hero-art"><img src="assets/course/ch01-harness.png" alt="模型发出工具请求，运行 Pi 的程序读取本地文件"></figure>
+  <figure class="hero-run">
+    <figcaption>Pi ${PI.version} 的一次真实运行</figcaption>
+    <dl><dt>模型</dt><dd>${esc(run.model)}</dd>
+    <dt>本地工具</dt><dd><code>${esc(run.tool)}</code> 读取 ${esc(run.path)} 第 ${run.offset}–${run.offset + run.limit - 1} 行</dd>
+    <dt>接口往返</dt><dd>${run.requests} 次模型请求</dd>
+    <dt>调用 ID</dt><dd><code>${esc(run.id)}</code></dd></dl>
+    <a href="evidence/pi-minimax-read.json">查看脱敏运行记录（JSON）</a>
+  </figure>
 </section>
 
 <section class="pillars" aria-label="按问题找章节">
-  <article><h3><a href="chapters/02-model-protocol.html">工具调用 ID 从哪来？</a></h3><p>对照 MiniMax 录制，找到响应里的 id，再看下一次请求怎样带回它。</p></article>
+  <article><h3><a href="chapters/02-model-protocol.html">工具调用 ID 从哪来？</a></h3><p>展开 Pi 收到的响应，找出 read 调用的 id，再对照 Pi 下一次发出的请求。</p></article>
   <article><h3><a href="chapters/07-sessions.html">重新打开时怎样续聊？</a></h3><p>沿着会话树的父节点回溯，找出当前分支究竟保留了哪些消息。</p></article>
   <article><h3><a href="chapters/12-mcp.html">外部工具怎样接进来？</a></h3><p>从 MCP 扩展发现工具，追到远端执行，再回到同一个工具循环。</p></article>
   <article><h3><a href="chapters/19-sdk-rpc.html">Python 怎样控制 Pi？</a></h3><p>看独立进程怎样通过标准输入输出发送命令、接收回执与运行事件。</p></article>

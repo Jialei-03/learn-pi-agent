@@ -75,16 +75,21 @@ Pi 的工具类型把这两部分放在一起：
 
 `structuredClone` 让校验器可以修改副本。对话历史里留下模型原先传的值，工具函数拿到的是校验通过后的值。如果校验失败，错误文本同时写出字段位置、原因和收到的参数，下一轮模型可以对症更正。
 
-### 默认 read 收到 `"20"` 究竟会怎样？
+### 模型写出的参数和工具收到的参数在哪一步分开？
 
-以下是直接用 Pi v1.5.0 导出的 `createReadTool` 取得真实工具定义，再调用 `validateToolArguments` 得到的本地结果。参数是本节选定的输入；这里实际调用的是校验函数，尚未打开 README，也没有请求模型。
+回看上面的 `validateToolArguments`。Pi 先调用 `structuredClone(toolCall.arguments)`，给校验器一份独立拷贝。校验成功时，`return result.value` 交回的是校验器接受的值。原始调用对象留在历史中，实际工具收到的输入则要从 `prepared.args` 看。
 
-| 传给校验器的 arguments | 校验结果 | 原始输入 |
-| --- | --- | --- |
-| `{ path: "README.md", limit: "20" }` | 返回 `{ path: "README.md", limit: 20 }`，`typeof limit` 是 `number` | 原对象的 `limit` 仍为字符串 |
-| `{ limit: "20" }` | 抛出含 `path: missing` 的错误，并附上收到的参数 | 缺少必填路径 |
+第 1 章那次 HTTP 请求最终拼出的 `limit` 已经是数字 `3`。如果别的响应把数字带上了引号，Pi 会怎样处理？上游给校验器配置了 `coerce: true`，允许把符合规则的值转换为声明的类型。直接将下列输入交给 1.5.0 的 `validateToolArguments` 和官方 `read` 的参数定义，能分别观察到三个结果。[上游校验器配置](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/ai/src/utils/validation.ts#L8-L17)
 
-同一个调用，日志和工具内部显示的值类型可能不同。检查时要知道自己在看校验前的原始记录，还是校验后交给工具的参数。
+| 直接投入校验器的参数 | 在本地调用官方校验器得到的结果 |
+| --- | --- |
+| `{"path":"README.md","limit":"20"}` | 输入中的 `limit` 仍是字符串 `"20"`；返回值中的 `limit` 是数字 `20`。 |
+| `{"path":"README.md","limit":"二十"}` | 拒绝，错误指出 `limit: expected number, got string`。 |
+| `{"limit":20}` | 拒绝，错误指出 `path: missing`。 |
+
+这三个输入用来单独观察参数校验。回到真实调用路径，校验通过后 `args` 才能继续交给执行流程；出错则在打开文件前就返回错误结果。
+
+@pi packages/agent/src/agent-loop.ts#L734-L747 hl=736-737,743
 
 ### edit 怎样处理特定的参数格式
 

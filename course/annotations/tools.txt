@@ -1,86 +1,3 @@
-@ extensions/permissions/index.ts
-24	pi.on('session_start', async (_event, ctx) => {	会话启动时运行这个异步监听器；下划线提示这里用不到事件对象，要用的是会话上下文 ctx。
-25	const agentDir = getAgentDir();	getAgentDir 找到 Pi 的用户配置目录，作为用户规则的起点。
-26	const files = options.files?.(ctx) ?? [	可选回调 files 若提供一套文件列表就直接用；?? 只在结果为空值时选下面的默认列表。
-27	{ path: join(agentDir, 'permissions.json'), base: agentDir },	第一份配置是用户目录下的 permissions.json，base 决定其中相对规则从哪里算。
-28	...(ctx.isProjectTrusted() ? [{ path: join(ctx.cwd, '.pi', 'permissions.json'), base: ctx.cwd }] : []),	项目受信任才把项目配置和项目根目录一起加入。三个点把零项或一项展开到外层数组。
-29	];	右方括号与第 26 行配对，结束数组字面量。末尾分号结束这条声明或语句。
-30	const settings = loadPermissionSettings(files);	loadPermissionSettings 读取刚选定的文件，将解析出的配置和错误收集在 settings 中。
-31	rules = settings.rules;	将已解析出的规则保存到扩展状态，以便随后每次工具调用复用。
-32	mode = options.mode ?? settings.defaultMode ?? 'default';	模式优先取调用者给的 options.mode，再取配置文件默认模式，最后才用 default。
-33	additionalDirectories = settings.additionalDirectories;	把允许额外工作的目录保存起来，供后续判断目标路径是否在范围内。
-34	for (const error of settings.errors) ctx.ui.notify(`[permissions] ${error}`, 'warning');	逐条将读取错误显示为警告，消息带上 permissions 标签让人知道来自哪个扩展。
-35	// 整个工具被禁止：直接从模型能看到的工具里去掉，模型就不会去尝试	这里处理整项工具禁用，故可以在模型提出具体调用之前更新工具列表。
-36	const denied = deniedTools(pi.getActiveTools(), rules);	deniedTools 把当前活动工具名和规则相对照，返回应从列表中去掉的名字。
-37	if (denied.length) pi.setActiveTools(pi.getActiveTools().filter(name => !denied.includes(name)));	denied 非空才更新工具表；filter 保留名字没有出现在 denied 中的工具。
-38	showMode(ctx);	把当前权限模式显示给这个会话的用户。
-41	pi.on('tool_call', async (event, ctx) => {	工具即将执行时进入这里，event 提供本次工具名和参数，ctx 提供会话环境。
-42	const input = event.input as Record<string, unknown>;	as 是类型断言，把输入当作键为字符串、值待判断的字典来读，运行时没有转换。
-43	const decision = decidePermission(event.toolName, input, context(ctx));	将工具名、输入以及当前会话的权限上下文交给规则函数，得到许可决定和理由。
-44	if (decision.behavior === 'allow') return;	allow 就结束本监听器，交回 Pi 的后续处理流程。
-45	if (decision.behavior === 'deny') return { block: true, reason: `权限：${decision.reason}` };	deny 返回 block 和具体原因，由 Pi 拦下这次调用。
-46	// ask：没有界面就没人能批准，按拒绝处理（出错时拒绝，和第 9 章的权限示例一样）	走到这里意味着规则要求询问，接下来需要先判断能否向用户显示选择。
-47	if (!ctx.hasUI) return { block: true, reason: `权限：${decision.reason}。当前没有界面可以确认，已拒绝` };	没有 UI 时直接返回 block，并把无法询问的原因一并交回工具执行器。
-48	const summary = event.toolName === 'bash' ? String(input.command) : `${event.toolName} ${JSON.stringify(input).slice(0, 200)}`;	bash 显示原命令，其他工具显示名字和参数 JSON 的前 200 个字符，供用户核对。
-49	const choice = await ctx.ui.select(`允许执行吗？\n${summary}\n（${decision.reason}）`, ['允许一次', '本会话都允许', '拒绝']);	await 等待用户在三个选项中选择，弹窗里也展示触发确认的原因。
-50	if (choice === '允许一次') return;	允许一次只结束这次拦截，不保存新的授权规则。
-51	if (choice === '本会话都允许') {	只有用户选择整段会话授权时才进入保存规则的分支。
-52	for (const text of suggestRules(event.toolName, input, context(ctx))) sessionRules.push(parseRule(text, 'allow', ctx.cwd));	逐条生成许可规则，按当前目录解析后追加到内存中的 sessionRules。
-53	return;	新规则已经保存，这次调用随即放行。
-54	}	右花括号与第 51 行配对，结束 if 分支（用户选择在本次会话内持续允许操作）。
-55	return { block: true, reason: '用户拒绝了这次调用' };	拒绝或未选中允许选项都会走到这里，block 携带用户拒绝的原因。
-56	});	右花括号与第 41 行配对，结束 pi.on 的回调体。右圆括号与第 41 行配对，结束 pi.on 的调用参数。
-
-@ extensions/permissions/rules.ts
-163	export function realish(p: string): string {	realish 接收可能尚不存在的路径，返回可用于匹配规则的路径字符串。
-164	try { return realpathSync(p); } catch {	优先让文件系统解析真实路径，包括符号链接；解析失败才走 catch。
-165	const parent = dirname(p);	在当前路径无法解析时，先取它的父目录继续查。
-166	return parent === p ? p : join(realish(parent), basename(p));	找到根就停止递归；否则把父目录解析结果和当前文件名重新拼回去。
-167	}	右花括号与第 164 行配对，结束 catch 异常处理块。
-168	}	右花括号与第 163 行配对，结束 realish 的函数体。
-264	if (tool === 'Bash') return decideBash(String(input.command ?? ''), ctx, byBehavior, home);	Bash 按命令文本而非文件路径判断；空命令字段回退到空字符串。
-266	for (const b of ['deny', 'ask'] as const) {	as const 让数组元素保留 deny、ask 两个字面值，循环按这个顺序查规则。
-267	const rule = byBehavior(b).find(r => ruleMatches(r, tool, input, ctx));	find 在这类决定的规则中取第一条与本次工具、参数和上下文匹配的规则。
-268	if (rule && b === 'deny') return decide('deny', `被规则 ${rule.text} 禁止`, rule);	命中 deny 时马上返回，原规则文字也进入解释。
-269	if (rule) return modeGate(ctx, tool, decide('ask', `规则 ${rule.text} 要求确认`, rule), READ_TOOLS.has(tool), true);	剩下的命中项是 ask；交给 modeGate 结合当前模式、工具的只读属性处理。
-270	}	右花括号与第 266 行配对，结束从 ['deny', 'ask'] as const 逐项取出 b 的循环体。
-271	const allow = byBehavior('allow').find(r => ruleMatches(r, tool, input, ctx));	前面的拒绝和询问均未命中，现在找第一条与本次参数相符的允许规则。
-272	if (allow) return modeGate(ctx, tool, decide('allow', `规则 ${allow.text} 允许`, allow), READ_TOOLS.has(tool));	命中允许项时附上匹配理由，再交给 modeGate 结合当前模式作决定。
-274	// codemode、tool_search、子 Agent 本身没有副作用：它们发起的每个工具调用都会单独经过这里的检查。检查效果，不检查容器	作者将调度型入口和它们分派的具体操作分别判断，各次具体调用仍会经过检查。
-275	if (META_TOOLS.has(tool)) return decide('allow', '它本身没有副作用，脚本里的每次工具调用会单独检查');	遇到 META_TOOLS 中登记的工具名，就返回对这个入口的允许决定。
-276	if (ctx.readOnlyTools?.has(toolName)) return decide('allow', '工具声明了不改变外部环境');	若当前上下文显式声明该工具只读，按这项声明返回允许。
-278	const target = input.path ?? input.file_path;	从两种参数命名中取目标路径，优先使用 path。
-279	const inside = typeof target !== 'string' || insideWorkingDirs(resolve(ctx.cwd, target), ctx);	字符串路径按当前目录解析后检查是否在允许的工作目录内；非字符串不进行路径比较。
-280	if (READ_TOOLS.has(tool)) return modeGate(ctx, tool, inside ? decide('allow', '只读操作，在工作目录内') : decide('ask', `读取工作目录之外的路径：${target}`), true);	已知的读取工具在目录内建议放行，在目录外建议询问；再由模式处理最终决定。
-281	if (tool === 'Edit' || tool === 'Write') {	这条分支只处理会改动文件的 Edit 和 Write 两种规则名。
-282	if (ctx.mode === 'acceptEdits' && inside) return decide('allow', 'acceptEdits 模式：自动接受工作目录内的修改');	只有在 acceptEdits 模式且目标位于允许目录内，才直接接受修改。
-283	return modeGate(ctx, tool, decide('ask', inside ? '修改文件需要确认' : `修改工作目录之外的文件：${target}`), false);	其他修改先建议询问，提示文字根据目标是否在工作目录内而变化。
-284	}	右花括号与第 281 行配对，结束 if 分支（当前要使用的工具名称是 Edit 或 Write）。
-329	export function suggestRules(toolName: string, input: Record<string, any>, ctx: PermissionContext): string[] {	suggestRules 根据这次调用建议一组文字规则，返回值是字符串数组。
-330	const tool = CLAUDE_NAME[toolName] ?? toolName;	先把工具名字转换为规则使用的名字；没有对应表项时保留原名。
-331	if (tool === 'Edit' || tool === 'Write') return ['Edit(/**)'];        // 基准目录是 cwd：只覆盖工作目录内的修改	对编辑或写入返回基于当前目录的修改规则，覆盖面大于本次的单一文件。
-332	if (tool !== 'Bash') return [tool];	剩下的非 Bash 工具直接以工具名作为规则。
-333	return splitCommand(String(input.command ?? '')).commands	先将 Bash 命令转成字符串并拆出其中的各个子命令。
-334	.map(sub => stripWrappers(sub, true))	对拆出的每一项移除识别出的包装，让建议规则指向实际子命令。
-335	.filter(sub => decideBash(sub, ctx, b => ctx.rules.filter(r => r.behavior === b && r.tool === 'Bash'), ctx.home ?? homedir()).behavior !== 'allow')	filter 重新判断每一项，只保留目前还没有获准的 Bash 子命令。
-336	.slice(0, 5)	最多保留前五个仍需许可的子命令，控制一次建议数量。
-337	.map(sub => `Bash(${sub})`);	把每项子命令包装成 Bash(...) 形式，供规则解析器保存。
-338	}	右花括号与第 329 行配对，结束 suggestRules 的函数体。
-
-@ extensions/sandbox/policy.ts
-49	export function seatbeltProfile(policy: SandboxPolicy): string {	seatbeltProfile 把课程扩展的策略对象翻译成 macOS Seatbelt 能读的配置文本。
-50	return [	先用数组收集 Seatbelt 配置的各行，末尾再拼成完整文本。
-51	'(version 1)',	首行声明使用版本 1 的配置语法。
-52	'(allow default)',	将默认策略设为允许，后面的规则会针对具体资源再限定。
-53	'(deny file-write*)',	对文件写操作建立默认拒绝；后续允许项据此划定可写位置。
-54	`(allow file-write* ${policy.writable.map(p => `(subpath ${q(p)})`).join(' ')} (literal "/dev/null") (regex #"^/dev/tty") (regex #"^/dev/fd/"))`,	把允许写入的目录逐个转成 subpath 规则，并列入输出设备、终端与文件描述符路径。
-55	...(policy.denyWrite.length ? [`(deny file-write* ${policy.denyWrite.map(p => `(subpath ${q(p)})`).join(' ')})`] : []),	只有存在禁止写入的目录才附加对应的 deny 行；空数组展开时不产生内容。
-56	...(policy.denyRead.length ? [`(deny file-read* ${policy.denyRead.map(p => `(subpath ${q(p)})`).join(' ')})`] : []),	对禁止读取的目录同样生成 subpath 行，配置为空时略过。
-57	'(deny network*)',	声明默认禁止网络操作。
-58	...(policy.network === 'proxy' && policy.proxyPort ? [`(allow network-outbound (remote ip "localhost:${policy.proxyPort}"))`] : []),	配置为 proxy 且指定端口时，仅为此处指定的本地代理端点增加出站许可。
-59	].join('\n');	用换行连接各条规则，交给调用者作为完整的配置字符串。
-60	}	右花括号与第 49 行配对，结束 seatbeltProfile 的函数体。
-
 @ packages/coding-agent/examples/extensions/ssh.ts
 47	function createRemoteReadOps(remote: string, remoteCwd: string, localCwd: string): ReadOperations {	工厂函数接收远端连接目标、远端目录和本地目录，返回 read 所需的操作集合。
 48	const toRemote = (p: string) => p.replace(localCwd, remoteCwd);	toRemote 把路径中的本地目录字符串替换成远端目录，供后面的 SSH 命令使用。
@@ -418,6 +335,14 @@
 273	ctx,	把上下文对象传过去，辅助函数将从中读取会话与模型字段。
 274	);	右圆括号与第 268 行配对，结束 resolveSpawnContext 的调用参数。末尾分号结束这条声明或语句。
 275	const output = new OutputAccumulator({ tempFilePrefix: config.tempFilePrefix });	创建输出收集器；需要落临时文件时沿用当前工具配置提供的文件名前缀。
+317	if (onUpdate) {	只有调用者提供了接收进度的回调，工具才会发送这个初始更新。
+318	onUpdate({ content: [], details: undefined });	传入空内容数组和未设置的详情，表示工具已经开始、进程尚未提供文本。
+319	}	初始通知到这里完成。没有回调的调用仍可继续执行同一个工具。
+321	const handleData = (data: Buffer) => {	为底层输出流声明回调。data 的 Buffer 类型表示一块字节，一次传入的内容未必刚好是一整行。
+322	if (!acceptingOutput) return;	收尾阶段已停止接受输出时立即返回，避免晚到的字节改变最终快照。
+323	output.append(data);	将本次收到的字节加入累计器，前面已经收到的文本仍留在里面。
+324	scheduleOutputUpdate();	安排发送最新的输出快照；由刷新逻辑决定立即更新还是稍后更新。
+325	};	结束 handleData 箭头函数的定义；真正收到子进程数据时才会进入函数体。
 383	const snapshot = await finishOutput();	命令结束后，等输出收集器刷新完毕并取得最终快照。
 384	const { text: outputText, details } = formatOutput(snapshot);	解构格式化结果，将 text 改名为 outputText，并取出额外明细。
 385	if (exitCode === null) {	如果没有从系统得到退出码，就走异常分支。

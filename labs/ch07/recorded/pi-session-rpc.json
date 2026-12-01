@@ -1,0 +1,243 @@
+{
+  "kind": "pi-cli-session-rpc",
+  "recordedAt": "2026-12-01T17:51:58.428Z",
+  "rpcAt": "2026-12-01T17:52:01.599Z",
+  "piVersion": "1.5.0",
+  "piCommit": "f9a26365568127461c47a07a37dcb42c140a3ac5",
+  "model": "MiniMax-M3.1-Flash",
+  "provider": "course-minimax",
+  "endpointType": "configured HTTPS gateway",
+  "prompt": "请先用 read 工具读取 README.md 从第 13 行起的 3 行，再根据这几行用一句中文说明 Pi 是什么。",
+  "fixture": {
+    "file": "README.md",
+    "commit": "f9a26365568127461c47a07a37dcb42c140a3ac5",
+    "sha256": "69cb1e626257bd68d041f05513815e426717a843ddc0e7706802865ec7fd898c"
+  },
+  "capture": "Independent stock Pi run; raw JSONL entry order and parent links preserved; message text and IDs selected. No course extension or HTTP observer. RPC process only issued get_state and get_messages.",
+  "entries": [
+    {
+      "type": "session",
+      "id": "01a232bc-1da0-7535-9910-d289eddfe687",
+      "timestamp": "2026-12-01T17:51:58.880Z",
+      "version": 3,
+      "cwd": "/work/project"
+    },
+    {
+      "type": "model_change",
+      "id": "de890e87",
+      "parentId": null,
+      "timestamp": "2026-12-01T17:51:58.895Z",
+      "provider": "course-minimax",
+      "modelId": "MiniMax-M3.1-Flash"
+    },
+    {
+      "type": "thinking_level_change",
+      "id": "0707c53c",
+      "parentId": "de890e87",
+      "timestamp": "2026-12-01T17:51:58.895Z",
+      "thinkingLevel": "off"
+    },
+    {
+      "type": "message",
+      "id": "d531eb07",
+      "parentId": "0707c53c",
+      "timestamp": "2026-12-01T17:51:58.899Z",
+      "message": {
+        "role": "system",
+        "timestamp": 1796147518899
+      }
+    },
+    {
+      "type": "message",
+      "id": "fba57e14",
+      "parentId": "d531eb07",
+      "timestamp": "2026-12-01T17:51:58.900Z",
+      "message": {
+        "role": "user",
+        "timestamp": 1796147518899,
+        "content": [
+          {
+            "type": "text",
+            "text": "请先用 read 工具读取 README.md 从第 13 行起的 3 行，再根据这几行用一句中文说明 Pi 是什么。"
+          }
+        ]
+      }
+    },
+    {
+      "type": "message",
+      "id": "231eb290",
+      "parentId": "fba57e14",
+      "timestamp": "2026-12-01T17:52:00.162Z",
+      "message": {
+        "role": "assistant",
+        "model": "MiniMax-M3.1-Flash",
+        "timestamp": 1796147518951,
+        "api": "openai-completions",
+        "stopReason": "toolUse",
+        "rawStopReason": "tool_calls",
+        "content": [
+          {
+            "type": "text",
+            "text": "I'll read the README.md file starting at line 13."
+          },
+          {
+            "type": "toolCall",
+            "id": "call_01a232bc209874ed93ffbbbd",
+            "name": "read",
+            "arguments": {
+              "path": "README.md",
+              "offset": 13,
+              "limit": 3
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "message",
+      "id": "0ab08236",
+      "parentId": "231eb290",
+      "timestamp": "2026-12-01T17:52:00.168Z",
+      "message": {
+        "role": "toolResult",
+        "timestamp": 1796147520168,
+        "toolCallId": "call_01a232bc209874ed93ffbbbd",
+        "toolName": "read",
+        "isError": false,
+        "content": [
+          {
+            "type": "text",
+            "text": "# Pi\n\nPi is a minimal, extensible agent harness that you can make your own.\n\n[192 more lines in file. Use offset=16 to continue.]"
+          }
+        ]
+      }
+    },
+    {
+      "type": "message",
+      "id": "02171636",
+      "parentId": "0ab08236",
+      "timestamp": "2026-12-01T17:52:01.585Z",
+      "message": {
+        "role": "assistant",
+        "model": "MiniMax-M3.1-Flash",
+        "timestamp": 1796147520169,
+        "api": "openai-completions",
+        "stopReason": "stop",
+        "rawStopReason": "stop",
+        "content": [
+          {
+            "type": "thinking"
+          },
+          {
+            "type": "text",
+            "text": "读取结果（README.md 第 13–15 行）：\n\n```\n# Pi\n\nPi is a minimal, extensible agent harness that you can make your own.\n```\n\n**一句话说明**：Pi 是一个极简且可扩展的智能体（agent）运行框架，用户可以在其基础上自行定制出自己的版本。"
+          }
+        ]
+      }
+    }
+  ],
+  "rpcRequests": [
+    {
+      "id": "state-1",
+      "type": "get_state"
+    },
+    {
+      "id": "messages-1",
+      "type": "get_messages"
+    }
+  ],
+  "rpcResponses": [
+    {
+      "id": "state-1",
+      "type": "response",
+      "command": "get_state",
+      "success": true,
+      "data": {
+        "sessionId": "01a232bc-1da0-7535-9910-d289eddfe687",
+        "sessionFile": "/work/pi-capture/session.jsonl",
+        "isStreaming": false,
+        "isCompacting": false,
+        "messageCount": 5,
+        "pendingMessageCount": 0
+      }
+    },
+    {
+      "id": "messages-1",
+      "type": "response",
+      "command": "get_messages",
+      "success": true,
+      "data": {
+        "messages": [
+          {
+            "role": "system",
+            "timestamp": 1796147518899
+          },
+          {
+            "role": "user",
+            "timestamp": 1796147518899,
+            "content": [
+              {
+                "type": "text",
+                "text": "请先用 read 工具读取 README.md 从第 13 行起的 3 行，再根据这几行用一句中文说明 Pi 是什么。"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "model": "MiniMax-M3.1-Flash",
+            "timestamp": 1796147518951,
+            "api": "openai-completions",
+            "stopReason": "toolUse",
+            "rawStopReason": "tool_calls",
+            "content": [
+              {
+                "type": "text",
+                "text": "I'll read the README.md file starting at line 13."
+              },
+              {
+                "type": "toolCall",
+                "id": "call_01a232bc209874ed93ffbbbd",
+                "name": "read",
+                "arguments": {
+                  "path": "README.md",
+                  "offset": 13,
+                  "limit": 3
+                }
+              }
+            ]
+          },
+          {
+            "role": "toolResult",
+            "timestamp": 1796147520168,
+            "toolCallId": "call_01a232bc209874ed93ffbbbd",
+            "toolName": "read",
+            "isError": false,
+            "content": [
+              {
+                "type": "text",
+                "text": "# Pi\n\nPi is a minimal, extensible agent harness that you can make your own.\n\n[192 more lines in file. Use offset=16 to continue.]"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "model": "MiniMax-M3.1-Flash",
+            "timestamp": 1796147520169,
+            "api": "openai-completions",
+            "stopReason": "stop",
+            "rawStopReason": "stop",
+            "content": [
+              {
+                "type": "thinking"
+              },
+              {
+                "type": "text",
+                "text": "读取结果（README.md 第 13–15 行）：\n\n```\n# Pi\n\nPi is a minimal, extensible agent harness that you can make your own.\n```\n\n**一句话说明**：Pi 是一个极简且可扩展的智能体（agent）运行框架，用户可以在其基础上自行定制出自己的版本。"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

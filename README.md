@@ -17,17 +17,18 @@
 
 ## 源码与运行记录
 
-- **Pi 源码**固定在 [v1.5.0 · f9a2636](https://github.com/earendil-works/pi/tree/f9a26365568127461c47a07a37dcb42c140a3ac5)。网页中的代码框链接到原文件和行号。Pi 自带的扩展示例单独标注。
-- **课程扩展**放在 [extensions/](extensions/)。例如笔记如何跨会话保存，取决于具体扩展；可从章内摘录追到它订阅的 Pi 事件。
-- **已有 API 记录**包括[第 1 章的 MiniMax 运行](labs/ch01/recorded/first-run.json)和[第 2 章的两次请求及独立 SSE 样本](labs/ch02/recorded/README.md)。第 1 章使用的客户端是 [mox](https://github.com/Jialei-03/Mox-agent/tree/87bba0978d9dd63f87081ee20a6f689732f5d9ad)。它与 Pi 的源码分别标明。网页读取已保存的记录，不需要模型密钥。
-- [labs/](labs/) 保存生成器用到的数据、记录展示脚本，以及开发时使用的测试程序。命令在本地运行、读取已保存的 API 回复、现场请求远端服务，是三种不同的数据来源；各章就近说明。
+- **Pi 源码**固定在 [v1.5.0 · f9a2636](https://github.com/earendil-works/pi/tree/f9a26365568127461c47a07a37dcb42c140a3ac5)。网页中的代码框链接到上游固定提交的原文件和行号。Pi 自带的扩展示例单独标注。
+- **真实运行**使用上述版本的官方 Pi 命令行、内置 `read` 和支持 Chat Completions 的 MiniMax-M3.1-Flash 接口。网页回放读取[脱敏后的同一场运行](labs/ch01/recorded/pi-minimax-read.json)。第 1 章看 Pi 在本地做了什么，第 2 章核对线上响应与下一次请求之间的调用 ID。重新访问网页和构建课程都无需模型密钥。
+- **会话恢复**另外启动没有加载扩展的官方 Pi，保存原生会话文件，再用第二个 Pi 进程通过 RPC 读回。第 7、19、21 章使用[会话和 RPC 的公开记录](labs/ch07/recorded/pi-session-rpc.json)。想直接运行 `pi`，可查看[请求录制说明](labs/ch01/recorded/README.md)和[恢复命令](labs/ch07/recorded/README.md)。
+- **手动压缩**的[独立记录](labs/ch08/recorded/pi-manual-compact.json)同时保留 Pi 的压缩事件、会话条目和压缩后的出站消息。第 8 章据此核对哪一条原消息保留了下来，哪些内容改由摘要承接。
+- 官方的扩展示例随章节注明上游路径。需要区分示例和默认行为时，可以从代码框直接跳到对应的核心实现、扩展或测试。
 
 ## 本地生成网页
 
 如果只是看已打开的教程，可以直接点目录。维护本站时使用 Node.js 22.19 或更高版本，在同一个父目录下准备课程仓库和固定版本的 Pi。
 
 ```bash
-git clone --recurse-submodules https://github.com/Jialei-03/learn-pi-agent.git
+git clone https://github.com/Jialei-03/learn-pi-agent.git
 git clone --branch v1.5.0 https://github.com/earendil-works/pi.git pi-v1.5.0
 cd learn-pi-agent
 npm ci

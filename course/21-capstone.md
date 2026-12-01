@@ -76,7 +76,7 @@ Pi is a minimal, extensible agent harness that you can make your own.
 
 两个相邻的函数很容易混淆。一个发 `tool_execution_end` **事件**，通知界面工具已结束；另一个造 `role: "toolResult"` **消息**，让模型下一次看到工具返回的内容。二者都复用 `finalized.toolCall.id`。ID 表示「本结果对应哪一次调用」；执行成功与否看 `isError`。
 
-第 1 章的实际 API 录制使用 Mox-agent 和 MiniMax，能看到协议层上的 `tool_call_id`。这里的本地读取只证实了 Pi 工具的真实输出；本段 Pi 源码则给出了正式调用时关联字段的来源。三项证据各回答一个问题。
+在[第 1 章的真实录制](01-from-api-to-agent.md)里，Pi CLI 1.5.0 使用自带的 OpenAI 兼容适配器，经已配置的 HTTPS 网关访问 MiniMax-M3.1-Flash。首个 HTTP 响应给出工具调用 ID `call_01a232b74bde721796ad2c95`；Pi 的执行事件和结果消息沿用这个 ID，第二个 HTTP 请求的工具消息使用同一个 `tool_call_id`。这是这一次调用的实际 ID，无法仅从返回值判断服务内部由哪个组件生成了它。
 
 工具结果追加到当前上下文后，下一次请求同时拥有「用户问了什么」「助手要求读什么」「读取返回了什么」。即使两个 `read` 同时读取不同文件，模型也能按调用 ID 匹配结果。当前端已经展示文件内容、模型还在思考下一句话时，从界面上就能看到这两个步骤的时间差。
 
@@ -88,34 +88,15 @@ Pi is a minimal, extensible agent harness that you can make your own.
 
 当底层循环结束时，上层还可能处理自动重试、上下文压缩或待发送的后续消息。RPC 客户端观察 `agent_settled` 才知道这次会话已经空闲。要判断「用户的真实任务是否完成」，还得比较回答、文件或测试与用户目标的关系，这属于第 20 章的评测问题。
 
-### 用十几行 Python 看清两次 `read` 分别读了什么
+### 两次独立的真实采集分别能查到什么？
 
-第 1 章的真实记录里，两次 `read` 共用一个工具名，却读了不同的文件。工具消息本身只给出 `tool_call_id` 和内容。下面这段 Python 先从助手消息里记住每个调用的编号、工具名和参数，然后按工具消息里的编号找回原请求。代码从课程仓库根目录读取已有 JSON。
+| 要验证的问题 | 打开哪一份记录 | 本次能直接找到的证据 |
+| --- | --- | --- |
+| API 返回的 ID 有没有原样回传？ | [第 1 章的 HTTP 请求、SSE 和 Pi 事件](01-from-api-to-agent.md) | 两次 HTTP 请求。第一轮返回 `tool_calls`，Pi 内部记录 `toolUse`；`read` 的结果随第二次请求发送，最后以 `stop` 结束 |
+| 重启后工具结果还在不在？ | [第 7 章的 JSONL 与 RPC 读回](07-sessions.md) | 使用 `--session` 的另一次调用 ID 为 `call_01a232bc209874ed93ffbbbd`；第二个进程读取原文件，仍能找到该助手请求与对应的 `toolResult` |
+| 两份记录里的工具读了什么？ | 分别查看每份记录自己的工具参数和文本块 | 均读取上游 `README.md` 的第 13–15 行。三行正文是 `# Pi`、一个空行和对 Pi 的英文介绍；后面的提示行由工具追加 |
 
-```python
-import json
-from pathlib import Path
-
-run = json.loads(Path("labs/ch01/recorded/first-run.json").read_text(encoding="utf-8"))
-calls = {}
-for msg in run["messages"]:
-    for call in msg.get("tool_calls", []):
-        calls[call["id"]] = call["function"]
-    if msg["role"] == "tool":
-        request = calls[msg["tool_call_id"]]
-        if request["name"] == "read":
-            path = json.loads(request["arguments"])["path"]
-            print(path, "→", msg["content"].splitlines()[0])
-```
-
-这份记录实际给出的两行输出如下。
-
-```text
-README.md → # Mox Notes
-src/cli.ts → const [command, ...rest] = process.argv.slice(2);
-```
-
-第二次 `json.loads` 解析的是 `arguments`。即使外层日志已读成 Python 字典，OpenAI 兼容接口里的函数参数仍是一串 JSON 文本。把这两行并排看，第一行能证明模型读过项目说明，第二行能证明它还收到了入口文件的源码。回到[第 1 章](01-from-api-to-agent.md)可以继续看，这两份材料怎样改变了最后的回答。
+第一份采集显式使用 `--no-session`，适合查 API 实际传输了什么。第二份使用 `--session`，适合查状态怎样写入并被新进程读回。两次提示和文件相同，调用 ID 各自独立。排查自己的项目时也可以这样做：只在同一份运行里用相等的 ID 串联证据；跨运行比较任务内容、工作目录、版本和工具参数。
 
 ## 用现象找到负责的代码
 
@@ -127,7 +108,7 @@ src/cli.ts → const [command, ...rest] = process.argv.slice(2);
 | 有些安装有计划或子 Agent，自己的安装里找不到 | 已加载哪些扩展，当前活动工具表里有哪些名字 | [扩展](09-extensions.md)、[计划模式](16-plan-todo-checkpoint.md)、[子 Agent](17-subagents.md) |
 | 工具调用结束了，界面还显示忙碌 | 等的是工具、底层运行，还是整个会话；是否仍有后续消息 | [长任务](18-long-running.md)、[SDK 与 RPC](19-sdk-rpc.md) |
 
-Pi 上游 README 自己把交互方式、默认功能与扩展点列在一起。**内置的模型循环和会话、官方可选的扩展示例、课程仓库另外实现的扩展**有不同的加载路径。这也是定位功能时最先值得确认的事实。
+Pi 上游 README 自己把交互方式、默认功能与扩展点列在一起。内置的模型循环随 Pi 运行；官方扩展示例要经过显式加载或自动发现，才能参与这次会话。这也是定位功能时最先值得确认的事实。
 
 @pi README.md#L15-L21
 

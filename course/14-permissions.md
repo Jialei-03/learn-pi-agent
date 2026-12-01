@@ -2,7 +2,7 @@
 motto: “工具可用”“这次调用获准”“操作系统允许写入”是三个不同的判断。
 learn:
   - 从上游 protected-paths 扩展追踪一次文件修改如何被拦下
-  - 看懂本课可选规则扩展中的 allow、ask、deny 和会话范围
+  - 比较官方两个示例，区分直接拒绝和等待用户确认的分支
   - 分清工具审批、项目信任和操作系统隔离各负责哪一层
 prereq: 第 4、9、13 章
 time: 25 分钟
@@ -29,34 +29,21 @@ time: 25 分钟
 
 @pi packages/agent/src/agent-loop.ts#L734-L748
 
-## 规则从哪里来，谁执行它
+## 另一个官方示例为什么有时会询问用户？
 
-有时我们希望“项目里的普通修改询问一次，某些目录中的文件始终不能改”。本课程仓库的 `extensions/permissions` 是一个可选规则扩展，挂在与上游示例相同的 `tool_call` 事件。下表里的规则语法、`/permissions` 和会话授权都属于**这份扩展**。
+Pi 的 `permission-gate.ts` 也接在 `tool_call` 上，但它检查的是 `bash` 的命令文字。先读筛选条件，再读需要确认时的分支。这份示例可通过 `pi -e <扩展路径>` 显式加载。[上游 permission-gate.ts 全文](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/coding-agent/examples/extensions/permission-gate.ts#L10-L33)
 
-@figure assets/course/ch14-permissions.png 本课规则扩展根据工具和参数计算本次决定
+@pi packages/coding-agent/examples/extensions/permission-gate.ts#L13-L28
 
-会话启动时，扩展读用户目录的 `permissions.json`。项目已获信任时，额外读取项目的 `.pi/permissions.json`。如果某条规则禁止整个工具，它还会把该工具从活动工具列表中去除；只限制某些路径的规则，则必须等请求带来了具体的路径才能判断。
+| 按上游代码检查的输入或状态 | 这个处理函数会返回什么 |
+| --- | --- |
+| 工具名是 `read` | 第一个 `if` 直接返回 `undefined`，留给 Pi 继续处理 |
+| 工具名是 `bash`，命令是 `pwd` | 三个正则表达式均未命中，函数最终返回 `undefined` |
+| 命令文字命中示例规则，且 `ctx.hasUI` 为假 | 返回 `block: true`，说明缺少可用于确认的界面 |
+| 命中且有界面，用户选择 `No` 或关闭选择框 | `choice !== "Yes"` 成立，理由是 `Blocked by user` |
+| 命中且选择 `Yes` | 离开条件分支，示例对此次调用不再阻止 |
 
-@code extensions/permissions/index.ts#L24-L38
-
-当模型请求修改 `src/app.ts`，`decidePermission` 收到的是工具名、输入对象及当前规则和模式。对这种文件操作，先看对应工具和路径的 `deny`，再看 `ask`，再看 `allow`。默认模式下，若都未命中，在工作目录内修改普通文件会得到 `ask`。其他模式还有自己的限制。
-
-@code extensions/permissions/rules.ts#L264-L284
-
-| 决定 | 适配器返回给 Pi 的内容 | 后续行为 |
-| --- | --- | --- |
-| `allow` | 直接 `return` | 此扩展没有阻止；后续监听者仍可判断 |
-| `deny` | `{ block: true, reason }` | Pi 生成错误结果 |
-| `ask`，有界面 | 等待“允许一次、本会话都允许、拒绝” | 依用户选择决定本次调用 |
-| `ask`，无界面 | `{ block: true, reason }` | 给出无法取得确认的原因 |
-
-@code extensions/permissions/index.ts#L41-L56
-
-“本会话都允许”不会把整个 Agent 切到全放行。这个实现调用 `suggestRules`，将生成的规则加入内存数组 `sessionRules`。对文件编辑，它生成以当前目录为基准的 `Edit(/**)`，范围会覆盖工作目录内后续符合条件的编辑和写入，**比只同意眼前这一个文件要宽**。已有的拒绝规则仍先判断。
-
-@code extensions/permissions/rules.ts#L329-L338
-
-`rules: [...rules, ...sessionRules]` 像 Python 把两个列表展开后合在一起。每次新调用都会重新组合，所以刚加入的批准对下一次生效。它没有写回用户配置文件。
+`dangerousPatterns.some((p) => p.test(command))` 读作“这些正则表达式中只要有一个匹配整段命令文字”。这个示例没有解析 shell 抽象语法树，因此命中文本描述的是一次提醒规则。对照前面 `protected-paths` 的 `some` 可以看出，两者都在工具执行前检查输入，一份匹配文件路径，另一份匹配命令文本；处理无界面情况的方式取决于各自的分支。
 
 ## 工具列表中的 disabled 到底限制了什么？
 
@@ -70,13 +57,11 @@ time: 25 分钟
 
 所以诊断「模型为什么没有编辑」时，先看发生到了哪一步。如果 `edit` 已在工具选择器中关闭，应该查这一轮可用的工具；如果记录里已经有了 `edit` 请求和权限扩展返回的拒绝理由，就查命中的规则；如果工具已经运行并报告 `EACCES`，再查运行账户对目标路径的访问权限。这三处各自能回答一个具体问题。
 
-## 当输入是路径或整条命令
+## 一条路径规则能约束哪些工具？
 
-对路径规则，仅看两个字符串是不是同一个前缀不够。macOS 上一个目录可能通过符号链接有多个名字，新建文件时目标本身又尚不存在。扩展中的 `realish` 对已有路径取真实路径；目标尚不存在时，先解析已有上级，再接回文件名。`matchPath` 同时考虑规则的起点和相对路径。判断依据比上游演示性的包含匹配更细，但仍是工具执行前的一次应用层判断。
+把 `protected-paths` 中的工具名条件和路径条件放在一起读。它只对 `edit` 或 `write` 检查 `.env`、`.git/`、`node_modules/` 这三个字符串。即使两个工具最后都能访问同一个文件，模型选择的工具名不同，经过的处理分支也可能不同。用这个角度检查生产环境的权限时，要列出实际启用的工具，以及运行这些工具的账户。
 
-@code extensions/permissions/rules.ts#realish
-
-命令情况还多一层。比如 `npm run lint && npm run test` 包含两个操作，第一项获准并不能代替第二项。规则引擎拆分、归类并分别判断子命令；没有充分信息时，默认模式会要求确认。审批发生在工具入口，它能读取工具名、参数等已知信息，无法据此证明之后每个进程的全部效果。
+同样，前一节 `/tools` 的选择改变后续请求声明的工具集合；它不修改操作系统中文件的所有者或权限。于是“模型没看到 edit”“应用拒绝这一次 edit”“操作系统返回 EACCES”可以在调用链上的三个不同位置确认。
 
 ## 项目信任、工具审批和隔离
 
@@ -97,5 +82,5 @@ time: 25 分钟
 :::
 
 ::: interview 用户没有看见弹窗，怎样判断是允许还是拒绝？
-要读当前处理函数的分支。上游 protected-paths 示例无需询问，受保护路径会直接拒绝。本课扩展在命中 allow 时也可以直接通过，在需要 ask 却没有界面时则拒绝。因此，看工具结果的错误状态和理由比只看有没有弹窗更准确。
+要读当前处理函数的分支。上游 protected-paths 示例无需询问，受保护路径会直接拒绝。上游 permission-gate 仅对匹配的 bash 命令要求确认，命中但没有界面时直接返回阻止理由。因此，看工具结果的错误状态和理由比只看有没有弹窗更准确。
 :::

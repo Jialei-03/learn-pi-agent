@@ -14,25 +14,28 @@ time: 35 分钟
 
 | 现场的问题 | 需要记住什么 | 这一章对应的实现 |
 | --- | --- | --- |
-| 构建还在跑吗？ | 进程编号、退出状态、已读输出位置 | 课程仓库的后台命令扩展 |
+| 构建还在跑吗？ | 子进程的输出、退出状态 | Pi 内置 bash 的本地执行后端 |
 | 测试还没通过，是否再让模型做一轮？ | 可检查的完成条件与会话状态 | Pi 会话的 `agent_before_settle` 扩展事件 |
 | 工具可能已经执行，重启后怎么办？ | 已提交的检查点、执行参数、重放策略 | Pi 仓库的独立 `packages/durable` |
 
 普通 `pi` 命令的会话在第 7 章用 `SessionManager` 保存。本章最后的 `Harness` 属于同一仓库里的另一套运行时，有自己的存储和任务调度器。两者的恢复保证不同。
 
-## 后台运行为什么需要一个任务编号
+## 屏幕已经有日志，为什么模型还没有收到工具结果？
 
 @pi packages/coding-agent/src/core/tools/bash.ts#L137-L153 hl=137-147
 
-Pi 内置的本地 `bash` 把 stdout、stderr 交给 `onData`，同时 `await waitForChildProcess(child)`，直到能判断进程的终态。也就是说「界面可以流式显示」和「模型可以拿着这次调用的结果开始下一轮」发生在不同时间。
+Pi 内置的本地 `bash` 把 stdout 和 stderr 数据交给 `onData`，同时等待 `waitForChildProcess(child)`。向界面推送进度的回调可重复调用，工具执行的 Promise 最终只返回一次。用官方导出的 `createBashTool` 直接执行 `printf 'start\n'; sleep 1; printf 'done\n'`，分别读取更新回调和 `await execute(...)` 的返回对象，得到以下顺序。这里运行了真正的本地 shell，没有使用模型。
 
-下段来自**课程仓库的扩展**。它复用 Pi 的工具与事件接口，展示一个不同的选择：启动进程时立即交回本扩展的任务编号，进程退出后再发消息。
+| 本次观察的时点 | 读到的内容 | 对程序意味着什么 |
+| --- | --- | --- |
+| 第一次更新 | `content: []` | 工具已经开始，还没有可显示的字节 |
+| 第一次有文字的更新 | 一行 `start` | 命令仍可继续输出 |
+| 后续更新 | 两行 `start`、`done` | 更新给出目前累计的输出快照，直接追加到旧文字会重复显示 `start` |
+| `await execute(...)` 返回 | 最终结果中是相同的两行文字 | 工具调用已完成，现在循环可以将结果加入会话 |
 
-@code extensions/background/jobs.ts#L31-L52
+@pi packages/coding-agent/src/core/tools/bash.ts#L317-L325
 
-@code extensions/background/index.ts#L15-L26 hl=17-26
-
-进程输出先留在 `job.output`，`readOffset` 记录上次读到的位置；结束回调里把新输出和退出状态组成消息。`deliverAs: 'followUp'` 让仍在工作的会话把通知排在后面，`triggerTurn: true` 允许空闲会话因此再开始一轮。这份扩展把任务表放在内存里，启动命令使用 `/bin/bash`。进程重启后不能靠旧编号重新接管任务。
+`onUpdate` 是调用者传进来的函数。运行时先用空数组调用它，收到数据时调用 `output.append(data)` 累积字节，再安排屏幕更新。实际进程可能一次写很多行，也可能很快退出；回调次数受输出间隔与刷新节流影响。写界面时应展示传入的最新快照，判断成功或失败则要等命令结束。[上游怎样构造更新快照](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/coding-agent/src/core/tools/bash.ts#L281-L312)
 
 ## 最后一条助手消息写完，会话为什么还能继续
 
@@ -46,13 +49,9 @@ Pi 内置的本地 `bash` 把 stdout、stderr 交给 `onData`，同时 `await wa
 
 把 `const shouldContinue = result.continue || this.agent.hasQueuedMessages()` 读成 Python 的 `result.continue_flag or has_queued_messages()` 即可。处理函数想继续，或队列里已有消息，都能让 Pi 考虑下一次请求。最终还会检查会话是否允许继续。
 
-@figure assets/course/ch18-goal.png 课程目标扩展的收尾判断，依次考虑检查命令、剩余轮数和工作区变化
+实际对照可以看[第 1 章的官方 Pi 录制](01-from-api-to-agent.md)。那次执行里先出现 `tool_execution_end`，随后第二轮才有最终助手消息。`agent_end` 后又出现 `agent_settled`。通读这些事件时要看观察对象：文件读取已经完毕、模型本次生成结束、整个会话可以接收新的工作，是三个不同的时点。
 
-课程仓库的目标扩展提供了一个具体用法。它运行目标指定的检查命令，看**退出码**。成功就结束；失败就把输出末尾和目标写进下一轮。轮数超限或两次检查之间工作区指纹没变时停止。指纹采的是文件路径、大小和修改时间，所以它能发现「现场没变」，判断不了修改方向是否正确。
-
-@code extensions/goal/goal.ts#evaluate
-
-@code extensions/goal/index.ts#L22-L32
+还有一个分支容易遗漏。源码在提交扩展的候选条目后检查 `_abortDuringBeforeSettle`。如果用户在收尾期间要求中止，函数返回 `false`。这正好说明为什么显示「空闲」要订阅最终事件，不能在 `tool_execution_end` 到达时自行猜测。
 
 ## 崩溃恢复为什么要先记「准备执行」
 
@@ -102,7 +101,7 @@ Durable 把助手消息和工具任务的调度信息放在同一次存储提交
 ## 常见问题
 
 ::: interview 模型回复「测试已通过」，怎样判断它说的是否属实？
-先看实际测试进程是否已经退出以及退出码，然后对照执行的命令和目标。后台工具返回编号仅表明已启动；目标扩展使用检查进程的结果决定是否结束。
+先看实际测试进程是否已经退出以及退出码，然后对照执行的命令和目标。例如本章实际运行的 shell 先输出 start，随后仍在等待。工具进度回调、最终工具结果和评分器的判断分别提供不同的证据。
 :::
 
 ::: interview 普通会话恢复和 durable 的重放为什么要分开理解？

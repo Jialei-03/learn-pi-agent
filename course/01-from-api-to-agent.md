@@ -94,44 +94,55 @@ Pi 把“工具、调用模型、循环”放进三个不同的层（第 0 章�
 <figcaption>Agent 循环：橙色部分就是“循环”。每转一圈，历史多出一条模型回复和若干条工具结果。</figcaption>
 </figure>
 
-### 看一次真实 API 调用
+### 看一次实际运行：Pi 为什么发了两次请求？
 
-下面是 **2026-11-05 用 mox（本次录制使用的客户端）调用 MiniMax-M3.1-Flash** 的记录。工具在本地真实执行，API 回复和工具结果保存在 `labs/ch01/recorded/first-run.json`。这次录制使用教学目录 Mox Notes，路径和用户名已脱敏。用这份记录核对 API 的线上字段，Pi 内部的变量名则看本章的源码。
+这次在一个临时目录里运行官方 Pi CLI 1.5.0，目录里放的是 Pi v1.5.0 仓库的 `README.md` 原件。命令只启用 `read`，模型选用经配置的 HTTPS 网关提供的 `MiniMax-M3.1-Flash`，协议是 `openai-completions`。用户的完整问题是：
 
-在记录里先找 `system` 和 `prompt`，能读到第一次发给模型的系统指令和用户原话。再看 `messages` 中相邻的助手消息和工具消息，把 `tool_calls[].id` 和 `tool_call_id` 对起来，就知道那段文件内容回答了哪次调用。[查看这次运行的 JSON 记录](https://github.com/Jialei-03/learn-pi-agent/blob/6b6f674f780077ce49e85fb0dc634a007d9757fb/labs/ch01/recorded/first-run.json)
+> 请先用 read 工具读取 README.md 从第 13 行起的 3 行，再根据这几行用一句中文说明 Pi 是什么。
 
-@record node labs/ch01/show-real.ts | md
+第一次 HTTP 请求里的 `messages` 只有两条。`system` 以 “You are a coding assistant running inside pi, a coding agent harness.” 开头，接下来列出可用的 `read` 和操作规则。`user` 才是上面的问题。请求体顶层另有 `tools` 数组，里面的 `function.parameters` 告诉服务端 `path`、`offset`、`limit` 各能填什么。此时模型收到的是问题、说明和规则，文件第 13 行的文字还在本地磁盘上。
 
-第一轮的 `messages` 有两条。用户消息就是“这个项目是做什么的？”。下面是录制里的系统提示词，`/work/project` 为脱敏路径。
+@record node labs/ch01/pi-evidence.mjs summary
 
-> 你是一个编程助手，可以用工具查看和修改工作目录里的文件。工作目录是 /work/project。回答要简短。
+点开下面的第 1 次请求与回复，先找服务端送回的 `read`。再看中间的工具执行，工具返回的 `content` 是实际读取的文本。最后打开第 2 次请求，此时 `messages` 增到四条：原有的 `system`、`user`，加上刚才的 `assistant` 工具请求和 Pi 回填的 `tool`。模型读到这四条以后，才写出它对 Pi 的一句话说明。
 
-在这次 Chat Completions 请求中，工具定义通过请求体的 `tools` 字段传入。Pi 有自己的内部消息格式，可以用系统消息里的 `toolsAdded` 记录工具变化，再由适配器组装厂商需要的请求。第 2 章讲格式转换，第 6 章讲 Pi 如何装配系统提示。
+@trace node labs/ch01/pi-evidence.mjs trace
 
-点开回放的第 1 次请求，看系统提示和用户问题。再点第一次模型回复，可以看到同一条回复同时包含文字、`ls` 和 `find` 两个工具调用。下一次请求带 5 条消息：原来的 2 条、1 条助手回复，以及 2 条工具结果。回放中的请求字段根据脱敏记录整理，记录保存了消息和结束原因等字段。
+这份记录把两层数据放在同一个文件里。`requests` 保存本机观察到的 HTTP 请求体和从 SSE 解出的响应字段，`events` 保存 Pi CLI 输出的选定事件。路径已脱敏，请求头和推理正文没有公开。打开记录中的 `fixture.sha256` 可以核对这次给 Pi 读的是哪份 README。[查看本次运行数据](https://github.com/Jialei-03/learn-pi-agent/blob/main/labs/ch01/recorded/pi-minimax-read.json)
 
-@trace node labs/ch01/trace-real.ts
+### 直接用 Pi 重跑这次读取
 
-### 工具调用的 id 从哪里来？
+先按录制说明准备 Pi 1.5.0、固定版本的 README 和自己的模型凭证。`course-minimax` 是这个隔离配置中为兼容接口起的名字。进入放有 README 的目录后，下面的命令直接启动官方 Pi。你能在标准输出里看到它发出的 JSON 事件，包括工具开始、工具结束和最终助手消息。[查看 models.json 配置和目录准备命令](https://github.com/Jialei-03/learn-pi-agent/blob/main/labs/ch01/recorded/README.md)
 
-**这次 MiniMax 调用中，ID 是 API 返回给客户端的。** 在这次录制里，MiniMax 的第二次回复返回了一个 `read` 调用。下面只摘出用来核对配对的字段，ID 保留原样。
+```bash
+pi --mode json --print --no-session --offline \
+  --no-extensions --no-skills --no-prompt-templates \
+  --provider course-minimax --model MiniMax-M3.1-Flash --tools read \
+  '请先用 read 工具读取 README.md 从第 13 行起的 3 行，再根据这几行用一句中文说明 Pi 是什么。'
+```
 
-| 方向 | 记录里的字段 | 原始值 |
+这里的 `--offline` 关闭启动时的联网检查。这条提问仍会发往所选模型，并消耗模型额度。普通 Pi 命令会显示本地事件；本页额外展示的 HTTP 请求体和 SSE 分片，来自录制时显式加载的旁路观察扩展。已保存的数据可以直接展开阅读。
+
+
+### 工具调用的 ID 是谁给的？
+
+**这一次，Pi 从服务端的响应里拿到调用 ID。** 第一次响应的第 7 个 JSON 块已经有 `call_01a232b74bde721796ad2c95` 和工具名 `read`，那时参数还是空字符串，工具尚未执行。沿同一个 ID 在三个位置查找：
+
+| 时刻 | 去哪一层找 | 用哪一个字段核对 |
 | --- | --- | --- |
-| MiniMax API → mox | 助手回复的 `tool_calls[].id`，工具为 `read`，参数为 `{"path":"README.md"}` | `call_01a1aae593b9740b8e9d5c39` |
-| mox → MiniMax API | 下一次请求里 `role: "tool"` 消息的 `tool_call_id` | `call_01a1aae593b9740b8e9d5c39` |
+| 服务端发来工具请求 | 第一轮 HTTP 响应的工具增量 | `choices[0].delta.tool_calls[0].id` |
+| Pi 执行本地工具 | CLI 的 `tool_execution_start`、`tool_execution_end`、随后 `role: "toolResult"` 的消息 | `toolCallId` |
+| Pi 送回结果 | 第二轮 HTTP 请求中最后一条 `role: "tool"` 消息 | `tool_call_id` |
 
-mox 收到调用后执行 `read`，再带着同一个 ID 回传结果。Pi 的内部类型把请求字段叫 `toolCall.id`，把结果字段叫 `toolCallId`。适配器负责把它们转换成服务商要求的字段名。ID 用来配对，执行是否成功要看实际结果，例如 Pi 内部工具结果的 `isError`。
-
-记录能确认 **API 返回了这个 ID**。服务端内部由哪个组件生成它，单凭响应无法判断。第 2 章还展示了 MiniMax 的流式响应，能看到 ID 在哪一段返回。
+三个位置记录的是同一个值。工具根据 `path` 去读磁盘，通过 `isError` 报告执行状态。这次 `isError` 是 `false`。服务端内部究竟由哪段代码生成 ID，客户端记录看不到。第 2 章会把含 ID 的那一片和后续六片参数逐一对上。
 
 ## 从调用 ID 追到真正的文件读取
 
-第 2 次回复里的 `read` 请求能说明 API 交给客户端哪些数据。回到 Pi，沿着同一类请求，在源码中可以追到三个实际动作：
+回到第一次响应末尾。Pi 从服务端的参数片段拼出 `{"path":"README.md","offset":13,"limit":3}`。这三个字段接下来经过三个位置：
 
-1. **找到函数。** `prepareToolCall` 按调用中的工具名查找当前已启用的工具，校验参数。工具不存在时，这一步直接给出错误结果。
-2. **取得内容。** `read` 用当前工作目录解析路径，检查文件是否可读。对于文本文件，读取字节、按 UTF-8 解码，按行选择并截断。第 5 章会细读这个分支。
-3. **把内容与请求配对。** `createToolResultMessage` 从刚才的调用对象取出 `id` 和 `name`，再从执行结果中取出 `content` 和错误标志。同一个 ID 跨过了服务端响应、本地执行和下一次模型请求。
+1. **按名称找工具。** `prepareToolCall` 在本轮已启用的工具里查找 `read`，校验参数。找不到名称或校验失败时会生成错误结果，执行函数不会收到调用。
+2. **按参数读文件。** `read` 用工作目录解析 `README.md`，把文件字节按 UTF-8 解码，再按换行符切分。`offset: 13` 是人读的行号，在代码的数组里对应下标 12。`limit: 3` 让这一次只选择第 13、14、15 行。
+3. **保留来源。** `createToolResultMessage` 从原调用取出 `id`、`name`，给结果加上 `content`、`isError`。同一轮即使两次调用都叫 `read`，也能用不同的 ID 找回各自的结果。
 
 @pi packages/agent/src/agent-loop.ts#L725-L738
 
@@ -139,30 +150,16 @@ mox 收到调用后执行 `read`，再带着同一个 ID 回传结果。Pi 的�
 
 @pi packages/agent/src/agent-loop.ts#createToolResultMessage
 
-如果文件路径错了，读文件会失败，模型下一轮看到的是带错误标志的结果。正常读到文件时，模型可以继续请求其他工具，也可以给出文字回答。宿主叫停、模型响应中断和输出截断分别走其他分支，见第 3 章。
+## 回答里的哪些字能追到文件原文？
 
-## 为什么模型最后说“目前只是个骨架”？
+固定版本 README 的第 13 行是标题 `# Pi`，第 14 行是空行，第 15 行写着 “Pi is a minimal, extensible agent harness that you can make your own.”。第二次请求里的工具结果逐行保留了这三行。模型最终回答中的“极简”“可扩展”“可以自行定制”，可以分别回到 `minimal`、`extensible`、`make your own`。这一次请求索取的是项目定位；工具结果里没有架构、支持的厂商或性能指标。[对照 Pi v1.5.0 README 第 13–15 行](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/README.md#L13-L15)
 
-第 2 次请求读到了 README，里面说可以用 `mox add` 记笔记，用 `mox search` 搜索。如果此时就回答“这个项目能存储和检索笔记”，说出的只是文档承诺。再看回放最后三次请求，能找到模型改变说法的依据。
-
-| 哪次请求 | 模型拿到或索取了什么 | 这一步能说明什么 |
-| --- | --- | --- |
-| 第 3 次 | 收到 README 内容和 `src/` 的文件名，要求读取 `src/cli.ts` | 知道入口可能在哪里，接下来才会看到实现 |
-| 第 4 次 | 收到四行 CLI 源码，要求列出根目录并查看 `package.json` | 可以判断两个子命令执行什么，还需要核对 README 中的安装说法 |
-| 第 5 次 | 收到根目录清单和 `no package.json`，给出最终答复 | 可以同时说明项目的用途、已实现的功能和这个目录缺少的安装配置 |
-
-下面是第 3 次请求所读的文件。只有四行，已经足以回答“输入的笔记去了哪里”。
-
-@code labs/fixtures/mox-project/src/cli.ts#L1-L4
-
-以参数 `add 买 牛奶` 为例。`process.argv.slice(2)` 跳过 Node 和脚本路径，留下三个字符串。`[command, ...rest]` 把第一个取出来，余下的放进数组；熟悉 Python 的话，对应这次输入下的 `command, *rest = sys.argv[1:]`。下一行只把余下的词用空格拼成“买 牛奶”，然后把“已记录：买 牛奶”打印到终端。这里没有写文件或数据库的调用。根据这四行，可以具体指出当前入口实现了参数解析和回显。
-
-第 4 次调用还有一个容易看错的细节。工具输出最后一行是 `[退出码 0]`，但命令用了 `cat package.json 2>/dev/null || echo "no package.json"`。如果 `cat` 失败，shell 会改为执行右边的 `echo`；它打印成功，整段命令也可以返回 0。这次根目录清单里只有 README 和 src 两项项目内容，随后确实出现了 `no package.json`。最终回答据此判断**这份本地项目**缺少声明命令入口所用的包清单。要判断同名包在 npm 上是否存在，还需要查询注册表；这次调用只查看了本地目录。
+工具结果的末尾还有 `[192 more lines in file. Use offset=16 to continue.]`。把它和上游 README 对照，就会发现这行是 Pi 的 `read` 在返回时追加的续读提示。`13 + 3 = 16` 给出下一次应传的起始行。模型这次已有足够的材料，在第二轮以 `stop` 结束。第 5 章沿 `read.ts` 解释续读提示怎样计算。
 
 ## 常见问题
 
-::: interview 为什么用了两个工具，却只多一条助手消息？
-两个调用可以并排放在同一条助手回复中。程序把这条回复加入历史，再给每项调用各加一份工具结果，所以是 1 条助手消息加 2 条工具结果。
+::: interview 第一次只执行一个工具，第二次请求为什么多了两条消息？
+助手提出调用是一条 assistant 消息，Pi 执行后回填内容是另一条 tool 消息。第二次请求把这两条都带上，模型就能从调用 ID 知道 README 的三行文字对应哪个问题。
 :::
 
 ::: interview 为什么第二轮还要发送用户原来的问题？
@@ -170,5 +167,5 @@ mox 收到调用后执行 `read`，再带着同一个 ID 回传结果。Pi 的�
 :::
 
 ::: interview 一次运行和一轮请求有什么区别？
-一次运行从收到用户问题开始，可能跨多轮模型请求。这个记录里有 5 次请求。一轮何时结束取决于本次模型响应；整次运行何时结束还取决于工具结果、宿主决策和待处理消息。
+一次运行从收到用户问题开始，可能跨多轮模型请求。这个记录里有两次请求，第一轮请求读文件，第二轮利用结果回答。一轮何时结束取决于本次模型响应；整次运行何时结束还取决于工具结果、宿主决策和待处理消息。
 :::

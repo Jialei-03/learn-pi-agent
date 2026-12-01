@@ -3,7 +3,7 @@ motto: Pi 的循环读一种消息格式，模型适配器负责线上格式。
 learn:
   - 分清 Pi 内部消息和发给供应商的 HTTP 请求
   - 跟踪流式事件、工具参数和停止原因
-  - 用两份 MiniMax-M3.1-Flash 真实记录理解 index、id 和结束标志
+  - 用 Pi CLI 调用 MiniMax-M3.1-Flash 的实录理解 index、id 和结束标志
 prereq: 第 1 章
 time: 50 分钟
 ---
@@ -14,7 +14,15 @@ time: 50 分钟
 
 Pi 让循环读取统一的内部格式，再按目标 API 选择适配器。不同服务商如果提供兼容接口，可以共用同一种适配器。
 
-@figure assets/course/ch02-adapters.png 适配器把线上格式转为 Pi 的统一消息，兼容同一协议的服务商可以共用适配器
+```mermaid
+flowchart TD
+  P["Pi 的一次工具调用：ToolCall"] --> O["openai-completions"]
+  P --> A["anthropic-messages"]
+  O --> OC["assistant.tool_calls：function.arguments 保存 JSON 文本"]
+  A --> AC["assistant.content：tool_use.input 保存参数对象"]
+  OR["role 为 tool，tool_call_id 对应请求"] --> O
+  AR["user 的 tool_result 块，tool_use_id 对应请求"] --> A
+```
 
 Pi 的内部格式有三处刻意的设计：
 
@@ -74,51 +82,22 @@ SSE 是 Server-Sent Events。这里是客户端发起一次 HTTP 请求，服务
 
 ### Anthropic 怎样拼出一个工具调用
 
-下面的图用简短的示意文字展示事件先后。框里的路径用来说明解析过程，真实响应数据在下一节的 MiniMax 记录中。
+对照 `anthropic-messages.ts` 的事件分支，可以沿单个工具块读下图。右列的每一步都是这版 Pi 在内存里所做的动作。这条路径说明 Anthropic 协议的实现；本章稍后那份 MiniMax 运行实际走的是 OpenAI 兼容适配器。
 
-<figure class="diagram">
-<svg viewBox="0 0 720 360" role="img" aria-label="Anthropic 流式事件如何组装成一条消息">
-<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--faint)"/></marker></defs>
-<text x="16" y="20" font-size="11.5" font-weight="600" fill="var(--faint)">到达的 SSE 事件（按时间）</text>
-<text x="404" y="20" font-size="11.5" font-weight="600" fill="var(--faint)">Pi 的适配器手里的 AssistantMessage</text>
-<g font-size="11.5" class="mono" fill="var(--ink-2)">
-<text x="16" y="48">message_start</text>
-<text x="16" y="74">content_block_start #0 text</text>
-<text x="16" y="100">  text_delta "我先看看"</text>
-<text x="16" y="126">  text_delta "入口文件。"</text>
-<text x="16" y="152">content_block_stop  #0</text>
-<text x="16" y="178">content_block_start #1 tool_use</text>
-<text x="16" y="204">  input_json_delta '{"pa'</text>
-<text x="16" y="230">  input_json_delta 'th": "src/'</text>
-<text x="16" y="256">  input_json_delta 'cli.ts"}'</text>
-<text x="16" y="282" fill="var(--accent-ink)" font-weight="600">content_block_stop  #1</text>
-<text x="16" y="308">message_delta stop_reason=tool_use</text>
-<text x="16" y="334">message_stop</text>
-</g>
-<rect x="404" y="34" width="300" height="312" rx="12" fill="var(--bg-soft)"/>
-<g font-size="12">
-<text x="420" y="60" fill="var(--muted)" class="mono">content[0]  text</text>
-<rect x="420" y="70" width="268" height="58" rx="8" fill="var(--bg)" stroke="var(--line-2)"/>
-<text x="432" y="92" fill="var(--faint)" class="mono">"我先看看"</text>
-<text x="432" y="116" fill="var(--ink)" class="mono">"我先看看入口文件。"</text>
-<text x="420" y="158" fill="var(--muted)" class="mono">content[1]  toolCall read_file</text>
-<rect x="420" y="168" width="268" height="100" rx="8" fill="var(--bg)" stroke="var(--line-2)"/>
-<text x="432" y="190" fill="var(--faint)" class="mono">预览 {}</text>
-<text x="432" y="214" fill="var(--faint)" class="mono">预览 {"path":"src/"}</text>
-<text x="432" y="238" fill="var(--faint)" class="mono">预览 {"path":"src/cli.ts"}</text>
-<text x="600" y="214" fill="var(--faint)" font-size="11">只能显示</text>
-<rect x="420" y="276" width="268" height="30" rx="8" fill="var(--accent-soft)" stroke="var(--accent)"/>
-<text x="432" y="296" fill="var(--accent-ink)" class="mono" font-weight="600">arguments {"path":"src/cli.ts"}</text>
-<text x="420" y="334" fill="var(--muted)" class="mono">stopReason  <tspan fill="var(--faint)">pending →</tspan> <tspan fill="var(--ink)">toolUse</tspan></text>
-</g>
-<g stroke="var(--faint)" stroke-width="1" fill="none" marker-end="url(#a2)" stroke-dasharray="3 3">
-<path d="M250 112H416"/><path d="M262 230H416"/><path d="M200 330H412"/>
-</g>
-<path d="M200 278H416" stroke="var(--accent)" stroke-width="1.4" fill="none" marker-end="url(#a2)"/>
-<text x="250" y="270" font-size="11" fill="var(--accent-ink)">块结束，最终解析参数</text>
-</svg>
-<figcaption>同一条回复，左边是网络上陆续到达的事件，右边是适配器逐步拼出的消息。灰色的预览只用于界面显示。</figcaption>
-</figure>
+```mermaid
+sequenceDiagram
+  participant S as Anthropic SSE 事件
+  participant P as Pi 的 anthropic-messages
+  S->>P: content_block_start（tool_use）
+  Note right of P: 记住块编号，建立工具调用对象
+  S->>P: content_block_delta（input_json_delta）
+  Note right of P: 累加 partial_json，更新预览
+  S->>P: content_block_stop
+  Note right of P: 最终解析参数，关闭这个块
+  S->>P: message_delta（stop_reason）
+  S->>P: message_stop
+  Note right of P: 复核结束标志，交还完整助手消息
+```
 
 Pi 的适配器按服务端给的 `index` 登记“正在生成的块”（`openBlocks`），收到增量就拼接，收到 `content_block_stop` 再做最终解析。工具调用块的三个阶段在代码里是这样的：
 
@@ -136,19 +115,19 @@ Pi 的适配器按服务端给的 `index` 登记“正在生成的块”（`open
 
 `toolCallBlocksByIndex.get(streamIndex)` 相当于 Python 用字典按编号取对象。Pi 优先按这条回复内的 `index` 找正在拼接的块，必要时按已经知道的 `id` 查找。首次遇到一个调用就建立记录，后续把参数文本累加进去。`index` 用于这一次流内组装，`id` 还要带入后续请求以关联工具结果。
 
-### 一份真实的流式响应
+### 实录：一个 read 调用为什么占了七个数据块？
 
-课程保存了 2026-11-05 用 mox 客户端从 MiniMax-M3.1-Flash 收到的响应体字节。统计发生在本地，页面展示的是这份已有文件里的字段。
+第 1 章里，Pi 通过配置的 HTTPS 网关请求 `MiniMax-M3.1-Flash`。这次两轮 HTTP 响应的 `Content-Type` 都是 `text/event-stream`。公开记录保留了从 SSE `data:` 解出的选定字段，并把末尾的 `[DONE]` 单独记录。下表从同一份记录读出；块号从每次请求的第一个 JSON 数据块算起。[查看请求体、响应字段和 Pi 事件](https://github.com/Jialei-03/learn-pi-agent/blob/main/labs/ch01/recorded/pi-minimax-read.json)
 
-想看服务端发来的文字长什么样，可以直接打开响应体，找以 `data:` 开头的行。再打开两次请求的 JSON，就能看到客户端怎样把工具结果放进下一轮请求。两份材料分别采集，调用 ID 只在各自的记录里配对。[流式响应原文](https://github.com/Jialei-03/learn-pi-agent/blob/6b6f674f780077ce49e85fb0dc634a007d9757fb/labs/ch02/recorded/minimax-m31-flash-stream.sse) · [两次请求的脱敏记录](https://github.com/Jialei-03/learn-pi-agent/blob/6b6f674f780077ce49e85fb0dc634a007d9757fb/labs/ch02/recorded/minimax-m31-flash-2026-11-05.json)
+@record node labs/ch01/pi-evidence.mjs wire
 
-@record node labs/ch02/inspect-recorded.ts | md
+第一轮收到 15 个 JSON 块。第 7 个首次出现工具调用：`index: 0`、ID、名称 `read` 都有了，`arguments` 还是空字符串。第 8 个只送来一个左花括号，第 9 个才拼到 `README.md`，直到第 13 个右花括号到达，才得到完整的 `{"path":"README.md","offset":13,"limit":3}`。这七片都指向 `index: 0`，因此应当追加到同一个调用。后面几片省略了 ID 和名称，适配器沿用已登记的值。
 
-这份响应的两个工具调用各占一块，参数一次就给全了，还有 23 个块承载 `reasoning_content`。协议允许参数分片，具体到这次回复可以直接从文件核对它怎样到达。没有用量块时也不能只凭字节数推算服务商计费。
+第 14 个块的 `finish_reason` 为 `tool_calls`，第 15 个块报告用量，再往后有 `[DONE]`。第二次请求收到 33 个 JSON 块，第 32 个给出 `stop`，第 33 个报告用量。这里可以回答三个不同的问题：`index` 把这一条流里的参数片段对上，`id` 把跨请求的工具结果对上，`finish_reason` 让 Pi 判断整条回复如何结束。
 
 ## 为什么预览能显示，工具还不能执行
 
-假设某个工具参数应是 `{"path":"src/cli.ts"}`，目前只收到 `{"path":"src/cl`。界面显示“正在读取 src/cl…”很合理，文件系统此时却还不知道目标是哪个文件。即使容错解析可以生成一份临时对象，循环也要等完整回复，并排除截断、取消和响应失败。
+看上面的第 9 个块。此时 Pi 累积的文本是 `{"path":"README.md`，连路径字符串的闭引号都还没到，后面两个数字字段也没有传来。界面可以显示已经收到的路径字符，文件工具要等完整回复结束、通过停止原因检查和参数校验，才会真正读文件。只看屏幕上已经显示了 README，无法据此断言文件已经打开。
 
 Pi 的最终解析函数对三种情况有不同处理。空白参数文本返回空对象，缺失必填字段仍由工具 schema 检查；非空文本会尝试完整解析，包括修正常见的字符串转义错误；若语法仍有错，或者顶层是数组、字符串或 null，结果会带 `argumentsError`，工具校验时会拒绝执行。Python 里即使 `json.loads` 成功，解出的对象也完全可能是列表，这正是额外检查顶层类型的原因。
 
@@ -190,36 +169,35 @@ OpenAI 兼容适配器面对的服务商五花八门，它选择把未知值映�
 
 @pi packages/ai/src/api/anthropic-messages.ts#L85-L99
 
-## 第二份真实记录：从 API 请求到工具结果回传
+## 从网络字段回到 Pi 进程里的消息
 
-这份脱敏记录来自 2026-11-05 的两次实际 API 请求。客户端是独立 Python 脚本，目标是 MiniMax 的 OpenAI 兼容端点。它在临时目录创建一份公开 README，收到第一轮模型回复里的 `read_file` 调用后打开文件，再把工具结果连同原来的消息一起发出，形成第二次请求。下面的代码框读取保存在仓库的字段，不涉及新的联网调用。
+同一份记录有两个入口。`requests[0].response.chunks` 属于 HTTP 协议，`events` 属于 Pi 进程。按一次 `read` 对齐它们，能看到适配器做了哪些转换。
 
-@record node labs/ch02/show-minimax-record.mjs --markdown | md
+| 观察位置 | 这次实际出现的字段 | 谁负责下一步 |
+| --- | --- | --- |
+| 首次响应第 7 至 13 块 | `delta.tool_calls` 的 ID、名称和参数字符串片段 | OpenAI 兼容适配器合并同一个 `index`，解析参数 |
+| 首条助手的 `message_end` 事件 | `toolCall` 的 ID、`name: "read"` 和参数对象，`stopReason: "toolUse"` | 循环找已启用的 `read` 并执行 |
+| `tool_execution_end` 及工具结果的 `message_end` | 同一个 `toolCallId` 与文件文字，`isError: false` | 循环把工具结果放入上下文 |
+| 第二次出站 HTTP 请求 | 历史中助手的 `tool_calls[].function.arguments` 又是字符串，随后 `role: "tool"` 带 `tool_call_id` 和正文 | 接口把整段历史作为下一轮输入 |
 
-顺着一个调用读：第一轮的增量给出调用 ID 和函数名，再给出参数；程序确认路径后读取 README；第二轮发送原来的助手消息和一条工具消息，里面的 `tool_call_id` 与第一次返回的 ID 相同。第二轮回答里出现的内容可以和文件原文核对。
+有两个 ID 容易认错。第一个响应块顶层的 `id` 是 `075e3b027830c84a62454ae1546a85af`，标识这次流式回复；从第 7 个块起，`delta.tool_calls[0].id` 是 `call_01a232b74bde721796ad2c95`，标识回复里提出的那次工具调用。去第二次 HTTP 请求找 `tool_call_id`，会匹配到后一个值。这是区分“哪条回复”和“回复中的哪项动作”的直接办法。
 
-这一份记录只保留选定字段，第一轮没有返回非空的 `reasoning_content`。前一份响应体却带这个字段。它们是两个独立的请求场景，既能说明同一端点的返回形状会变化，也能说明为什么代码要处理可选字段。
+## 第二次请求带了 1109 个输入 token，Pi 为什么显示 input 为 100？
 
-## 457 个输入 token，为什么 Pi 的 input 只算 1 个？
-
-打开上一节脱敏记录的 `first_response.usage`。MiniMax 报告 `prompt_tokens: 457`，其中 `prompt_tokens_details.cached_tokens: 456`。前一个数是输入总量，后一个数是其中命中缓存的部分。如果界面直接把两者相加，这 456 个 token 就会被算两遍。
-
-Pi 的 OpenAI 兼容适配器用 `parseChunkUsage` 把厂商计数转换成内部的 `usage`。先看它从哪里找缓存命中数。
+第二轮回复最后一个 JSON 块报告 `prompt_tokens: 1109` 和 `prompt_tokens_details.cached_tokens: 1009`。缓存命中数已经包含在输入总数里。Pi 将普通输入、缓存读取和缓存写入分栏展示，第二条助手 `message_end` 的 `usage` 因此记录 `input: 100`、`cacheRead: 1009`、`cacheWrite: 0`。可以把 HTTP 用量和同一轮的 CLI 事件放在一起核对。
 
 @pi packages/ai/src/api/openai-completions.ts#L1521-L1524
 
-读 `a?.b ?? c` 时可以分两步。对象 `a` 存在时才去取 `b`；取到的值是 `undefined` 或 `null` 才继续找 `c`。如果厂商明确返回了数字 0，Pi 就采用 0。理解了这一点，整条长表达式就读得通了：几家兼容端点把同一个计数放在不同字段，先取有值的那个，全部缺失就按 0 处理。
+`a?.b ?? c` 可以按两步读。先取出对象 `a` 的字段 `b`，对象缺失时得到 `undefined`。只有当左边是 `undefined` 或 `null` 时才采用右边的 `c`，数值 0 也会被保留。Pi 用这个写法依次寻找几个兼容端点用来报告缓存命中的字段。
 
 @pi packages/ai/src/api/openai-completions.ts#L1537-L1547
 
-下面把 Python 客户端保存的两次真实响应按这段 Pi 源码逐项换算。表中前两列是 API 原值，其余是依源码推得的 Pi 字段；计量单位都是 token。
-
-| 请求 | API 输入总量 | API 输出总量 | Pi 普通输入 input | 缓存读取 cacheRead | 缓存写入 cacheWrite | 推理 reasoning | Pi 输出 output | Pi 合计 totalTokens |
+| 请求 | API 输入总量 | API 输出总量 | Pi 普通输入 | Pi 缓存读取 | Pi 缓存写入 | Pi 推理 | Pi 输出 | Pi 合计 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 第一次 | 457 | 37 | 1 | 456 | 0 | 0 | 37 | 494 |
-| 第二次 | 516 | 83 | 54 | 462 | 0 | 5 | 83 | 599 |
+| 第一次 | 1009 | 54 | 881 | 128 | 0 | 0 | 54 | 1063 |
+| 第二次 | 1109 | 111 | 100 | 1009 | 0 | 46 | 111 | 1220 |
 
-第一行的 `input` 来自 `457 − 456 − 0 = 1`。两次响应都没有提供缓存写入字段，适配器在这一栏记 0。第二行还有一处值得留意：API 的 83 个输出 token 里已经包含 5 个推理 token。Pi 单独保留 5 供查看，总量按 `54 + 462 + 0 + 83 = 599` 计算。以后看一条消息的用量，先对齐“总量”和“其中多少”这两个口径，再比较不同界面上的数字。
+以第二行为例，普通输入是 `1109 − 1009 = 100`。API 的 111 个输出 token 里已经包含 46 个推理 token。Pi 将 46 单列供查看，总数是 `100 + 1009 + 0 + 111 = 1220`。把 46 再加一次就重复计数了。这份记录可以核对服务端上报的 token 及 Pi 如何换算；要计算实际费用，还需要当次账户适用的价格和账单。
 
 ## 常见问题
 

@@ -62,17 +62,22 @@ Pi 里对应的代码非常短。追加一条消息时，父节点就是当前�
 
 @pi packages/coding-agent/src/core/session-manager.ts#L1104-L1114
 
-### 一份真实会话文件的三个节点
+### 一个真实的 read，在会话文件里占几条记录？
 
-下面的值来自一次本地执行：调用 Pi v1.5.0 的 `SessionManager.create` 创建临时会话，调用 `appendMessage` 写入前两条用户消息，用 `branch` 回到第一条，再写入第三条。从生成的 JSONL 文件抽出三列。这里单独使用会话管理器，因此三条都是输入给它的用户消息，也没有发起模型请求。
+这次采集先启动 Pi 1.5.0 CLI，用 `--session` 指定会话文件，通过已配置的 HTTPS 网关访问 MiniMax-M3.1-Flash。模型要求读取 Pi 上游 README 第 13 至 15 行，Pi 内置 `read` 执行并返回结果，模型再回答。退出后，启动第二个官方 Pi 进程，用 `--mode rpc --session` 打开刚才的同一文件，只读状态和历史。此处指向独立的持久化采集；第 1 章的 HTTP 采集使用 `--no-session`，来自另一次独立运行。[查看会话和 RPC 回执的公开字段](https://github.com/Jialei-03/learn-pi-agent/blob/main/labs/ch07/recorded/pi-session-rpc.json) · [直接用 Pi 复现](https://github.com/Jialei-03/learn-pi-agent/blob/main/labs/ch07/recorded/README.md)
 
-| 文件中的先后顺序 | 记录 id | parentId |
+@record node labs/ch07/pi-session-evidence.mjs
+
+| JSONL 中的记录 | 这次实际的值 | 怎样与其他记录对应 |
 | --- | --- | --- |
-| 看一下 README | `d9218e74` | `null` |
-| 用 Python 重写 | `d9ba403f` | `d9218e74` |
-| 给原来的函数补类型 | `ba897699` | `d9218e74` |
+| 第 1 行 `session` | `version: 3` | 描述整份会话文件 |
+| 第 2–3 行 `model_change`、`thinking_level_change` | 两条配置记录 | 状态变化本身不产生一条助手回答 |
+| 第 4–5 行 `message` | `system`、`user` | 用户明确要求读取 README |
+| 第 6 行 `message` | 助手条目 ID 为 `231eb290`，停止原因是 `toolUse` | 其内容里有工具名 `read`、参数和 API 返回的调用 ID |
+| 第 7 行 `message` | 工具结果条目 ID 为 `0ab08236`，`parentId: "231eb290"` | 这一对短 ID 表示会话树上的位置；两条消息同时保存同一个 `call_01a232bc209874ed93ffbbbd`，用于关联工具调用 |
+| 第 8 行 `message` | `assistant`，停止原因为 `stop` | 最后的回答接在工具结果之后 |
 
-重新打开同一文件，调用 `buildSessionContext().messages` 后读取消息正文，得到 `["看一下 README", "给原来的函数补类型"]`。第二条和第三条在文件中相邻，树上却是兄弟节点。这个差异解释了为什么把整个 JSONL 按行抄回请求，会把已经离开的分支也带给模型。
+第二个进程的 `get_state` 返回 `messageCount: 5`，`get_messages` 依次返回 `system → user → assistant → toolResult → assistant`。磁盘有八行，因为会话头和两次配置变动各占一行。要确认“读取结果是否写入本地历史并在重启后恢复”，可以从第 7 行按 `toolCallId` 找到工具请求，用 `parentId` 核实所在分支，再和第二个进程的 `get_messages` 回执对照。要看服务商实际收到哪些字段，可查[第 1 章另一次独立运行的 HTTP 观测](01-from-api-to-agent.md)。[RPC 如何读这五条消息](19-sdk-rpc.md)
 
 ## 写文件失败时，为什么还要撤销内存变化？
 
@@ -111,14 +116,14 @@ Pi 仓库里的 `plan-mode` 扩展有两件不同的事要记。它要保存开�
 
 @pi packages/coding-agent/examples/extensions/plan-mode/index.ts#L116-L123
 
-在本地用 Pi 的 `SessionManager.inMemory()` 依次追加下面两条示例数据，再读取 `getEntries()`、`buildSessionContext().messages` 并运行 `convertToLlm`。这几个调用都在本机完成。
+可以直接比较同一份上游示例里的两条路径。
 
-| 追加给会话的数据 | 会话条目的 `type` | 重建后供模型适配器使用的内容 |
+| 调用来源 | 保存了什么 | 下次会被谁消费 |
 | --- | --- | --- |
-| `appendCustomEntry("progress", { stage: "tests" })` | `custom` | 这一项贡献 0 条消息 |
-| `appendCustomMessageEntry("progress", "测试通过", false, { stage: "tests" })` | `custom_message` | 一条 `role: "user"` 的消息，文本是 `测试通过` |
+| `persistState()` 调用 `pi.appendEntry("plan-mode", ...)` | 结构化的模式状态和待办数据 | 扩展可以读取条目，恢复自己的状态 |
+| `before_agent_start` 返回 `customType: "plan-mode-context"` 的消息 | 规划模式要遵守的说明，并设置 `display: false` | 界面不显示这段正文；发模型时按下方转换逻辑变成用户角色的消息 |
 
-第二行有三个容易混淆的字段。`false` 是第三个参数 `display`，由界面用来决定是否显示。第四个参数 `details` 留给扩展；转换器只取 `content` 和时间戳，因此 `{ stage: "tests" }` 没有混进正文。转换后的 `role: "user"` 也有具体含义：Pi 把扩展写的提示放入这个协议角色，查消息来源时还得回到会话条目看 `type` 和 `customType`。
+`display` 是界面呈现选择，`content` 是发送给模型的文字。两者在消息里单独保存。转换器取走 `content` 和时间戳，产出的协议角色是 `user`。如果你想确定这段文字是谁添加的，应回看原会话条目的 `customType`。模型协议里的 `user` 这个值本身无法区分“人输入”与“扩展注入”。[上游 plan-mode 生成的实际说明](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/coding-agent/examples/extensions/plan-mode/index.ts#L201-L231)
 
 @pi packages/coding-agent/src/core/messages.ts#L162-L169
 

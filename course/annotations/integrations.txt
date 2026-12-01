@@ -35,297 +35,6 @@
 19	Pi ships with powerful defaults but skips features like sub-agents and plan mode. Ask Pi to build what you want, or install a package that does it your way.	默认安装省去了子 Agent 和计划模式；想使用这两类能力可以加装相应扩展。
 21	Use Pi [interactively](packages/coding-agent/docs/usage.md), automate it in [print or JSON mode](packages/coding-agent/docs/cli.md), control it over [RPC](packages/coding-agent/docs/rpc.md), or build apps with the [Pi TypeScript SDK](packages/coding-agent/docs/sdk.md). See [OpenClaw](https://github.com/OpenClaw/OpenClaw) for a real-world integration.	同一运行时支持交互终端、命令行输出、跨进程 RPC，以及在 TypeScript 应用里使用 SDK。
 
-@ extensions/background/index.ts
-15	pi.on('session_start', async (_e, ctx) => {	注册 session_start 监听。Pi 在会话启动时把事件和上下文传给回调；这里不需要事件本身。
-16	jobs = new BackgroundJobs(ctx.cwd);	传入当前会话工作目录，创建只管理这次工作区后台进程的对象。
-17	jobs.onExit = job => {	把箭头函数交给 onExit，等某个任务退出时才会收到它的 job。
-18	if (closed) return;                       // 会话已经结束：不再往一个不存在的会话里发消息	扩展已关闭就提前返回，避免把通知送往已经结束的会话。
-19	const { text: rest } = jobs!.read(job.id)!;	从该任务读出剩余输出并把 text 改名 rest；两个 ! 告诉 TS 调用者确信对象和结果存在。
-20	pi.sendMessage(	调用 pi.sendMessage 把后台进程的完成通知送回会话。
-21	{ customType: 'background-exit', content: `后台命令 ${describeJob(job)}\n最后的输出：\n${tail(rest || '（没有新的输出）', 2000)}`, display: true },	自定义消息给出任务描述和输出尾部最多 2000 个 UTF-16 码元，display 为真让界面也能看到它。
-22	{ deliverAs: 'followUp', triggerTurn: true },	followUp 把消息安排在后续处理，triggerTurn 请求由这条消息触发一轮 Agent 工作。
-23	);	右圆括号与第 20 行配对，结束 pi.sendMessage 的调用参数。末尾分号结束这条声明或语句。
-24	};	右花括号与第 17 行配对，结束赋给 jobs.onExit 的回调体。末尾分号结束这条声明或语句。
-25	});	右花括号与第 15 行配对，结束 pi.on 的回调体。右圆括号与第 15 行配对，结束 pi.on 的调用参数。
-26	pi.on('session_shutdown', async () => { closed = true; jobs?.killAll(); });	关闭会话时设 closed，并用 ?. 在管理器存在时终止仍运行的任务。
-
-@ extensions/background/jobs.ts
-31	const child = spawn('/bin/bash', ['-c', command], { cwd: this.cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });	用 bash -c 在指定工作目录启动子进程，忽略标准输入，把输出与错误流接到管道。
-32	const job: Job = { id: this.nextId++, command, pid: child.pid, status: 'running', output: '', readOffset: 0, dropped: 0, startedAt: Date.now() };	用 nextId++ 分配本地任务号，再递增计数；记录运行中状态、初始读位置和启动时间。
-33	const append = (d: Buffer) => {	声明接收 Buffer 的箭头函数 append。后面把同一个函数交给多条输出流。
-34	job.output += d.toString();	将收到的字节块解成字符串，用 += 追加到本任务已有输出的尾部。
-35	// 只保留最后 1MB：一个跑了一整天的开发服务器，不能把内存吃光	说明限制缓存的原因：后台进程即使一直打印，内存中的历史也要有上限。
-36	if (job.output.length > MAX_BUFFER) {	比较输出字符串的长度和 MAX_BUFFER；这是 JS 字符串长度，并非 UTF-8 字节计数。
-37	const cut = job.output.length - MAX_BUFFER;	用当前长度减去最多保留的长度，得到需要从头部裁掉的数量。
-38	job.output = job.output.slice(cut);	slice(cut) 取从 cut 到末尾的内容，赋回去才真正更新缓存。
-39	job.dropped += cut;	把这次裁掉的长度计入 dropped，下次读取还能知道有多少历史已被丢弃。
-40	job.readOffset = Math.max(0, job.readOffset - cut);	缓存头部移动后同步往前移读取位置，Math.max(0, …) 防止偏移变成负数。
-41	}	右花括号与第 36 行配对，结束 if 分支（已缓存的任务输出超过 MAX_BUFFER 上限）。
-42	};	右花括号与第 33 行配对，结束 append 箭头函数体。末尾分号结束这条声明或语句。
-43	child.stdout!.on('data', append);	标准输出有新数据时调用 append，感叹号是 TS 的非空断言。
-44	child.stderr!.on('data', append);	把标准错误也接给 append，所以任务输出里也能看到进程打印的报错。
-45	child.on('close', code => {	监听子进程 close 事件，回调的 code 由 Node 传入，表示退出状态。
-46	job.status = 'exited';	给现有任务记录标记 exited，以便轮询的一方发现它已结束。
-47	job.exitCode = code;	保存刚收到的退出码，查询者可以进一步判断命令成功还是失败。
-48	this.processes.delete(job.id);	按任务 ID 从活动进程表移除句柄；已完成任务的记录仍可查询。
-49	this.onExit(job);	主动调用退出回调，传出的 job 已经包含状态和退出码。
-50	});	右花括号与第 45 行配对，结束 child.on 的回调体。右圆括号与第 45 行配对，结束 child.on 的调用参数。
-51	this.jobs.set(job.id, job);	将可供查询的任务元数据存到 jobs 表，查找键是 job.id。
-52	this.processes.set(job.id, child);	另把能控制进程的 child 句柄存进 processes，同一 id 可以找到两种信息。
-
-@ extensions/goal/goal.ts
-41	export async function evaluate(goal: Goal, cwd: string): Promise<Step> {	evaluate 是异步函数。传入目标和工作目录，等待后得到描述下一步的 Step。
-42	const result = await runCheck(goal.check, cwd);	在 cwd 运行目标指定的检查命令，await 等它给出 ok 和输出文字。
-43	if (result.ok) return { kind: 'done' };	检查通过立即返回 kind 为 done 的对象；调用方据此结束目标。
-44	goal.round++;	检查没通过才给当前目标的尝试轮数加一。++ 会修改 goal.round。
-45	const fp = fingerprint(cwd);	取这个工作目录此刻的指纹，供下面与上一次尝试时的情况对照。
-46	if (goal.round > goal.maxRounds) return { kind: 'stop', reason: `已经尝试了 ${goal.maxRounds} 轮，检查仍然没有通过` };	轮数已经超过上限时，返回 stop 和原因，由调用者展示。
-47	if (goal.fingerprint === fp) return { kind: 'stop', reason: '上一轮没有修改任何文件，检查也还是失败：再继续只是在原地打转，需要人来看看' };	指纹与上轮相同且检查仍失败时，停止重复尝试。
-48	goal.fingerprint = fp;	保存本轮指纹，下一轮检查失败时才有一个可以比较的前值。
-49	const tail = result.output.trim().split('\n').slice(-15).join('\n');	把输出去掉首尾空白、按行拆开、截取最后 15 行，再拼回一段文字。
-50	return {	将下一步的判断作为对象返回给会话扩展，由扩展决定是否追加消息。
-51	kind: 'continue',	continue 是 Step 的类型标记，此处告诉调用方还应运行一轮。
-52	message: `目标还没有达成（第 ${goal.round}/${goal.maxRounds} 轮）。\n目标：${goal.objective}\n检查命令 \`${goal.check}\` 失败了，输出的最后部分：\n${tail}\n请继续工作，直到检查通过。只说“完成了”不算数。`,	用模板字符串把目标、轮数、失败的检查命令和末尾输出放进模型下一轮能读的消息。
-53	};	右花括号与第 50 行配对，结束 evaluate 返回的对象（kind 为 continue）。末尾分号结束这条声明或语句。
-54	}	右花括号与第 41 行配对，结束 evaluate 的函数体。
-
-@ extensions/goal/index.ts
-22	pi.on('agent_before_settle', async (event, ctx) => {	订阅会话即将空闲的事件，此时扩展还来得及请求继续一轮。
-23	if (!goal) return;	当前没有活动目标，就结束回调，让会话照常空闲。
-24	const step = await evaluate(goal, ctx.cwd);	等 evaluate 给出这次目标检查的结论，cwd 决定检查命令在哪执行。
-25	if (step.kind !== 'continue') {	仅在检查得到 done 或 stop 时进入收尾分支。
-26	ctx.ui.notify(step.kind === 'done' ? `目标达成：\`${goal.check}\` 通过` : `目标循环停止：${step.reason}`, step.kind === 'done' ? 'info' : 'warning');	按完成或停止选择通知文字与等级，告知是检查已通过还是达到停止条件。
-27	ctx.ui.setStatus('goal', undefined);	用 undefined 清除状态栏里标识为 goal 的项目。
-28	goal = undefined;	将扩展内存里的当前目标清空，之后的会话事件不会再次检查它。
-29	return;	立即结束收尾分支，避免落到下面追加新消息的路径。
-30	}	右花括号与第 25 行配对，结束 if 分支（当前步骤的类型不是 continue）。
-31	return { entries: [...event.entries, { type: 'custom_message' as const, customType: 'goal', content: step.message, display: true }], continue: true };	复制已有条目，在末尾加带反馈的自定义消息；continue 要求会话再跑一轮。
-32	});	右花括号与第 22 行配对，结束 pi.on 的回调体。右圆括号与第 22 行配对，结束 pi.on 的调用参数。
-
-@ extensions/hooks/index.ts
-25	const common = (ctx: ExtensionContext) => ({	定义从 ctx 提取公共元数据的箭头函数，=> 后的括号让大括号被解释为返回的对象。
-26	session_id: ctx.sessionManager.getSessionId(),	通过会话管理器取会话标识，写入外部脚本认识的 session_id。
-27	transcript_path: ctx.sessionManager.getSessionFile(),	将当前会话记录文件的位置作为 transcript_path 交给脚本。
-28	cwd: ctx.cwd,	把会话的工作目录填入 cwd，让钩子知道事件发生在哪个项目。
-29	permission_mode: 'default',	向钩子报告的权限模式在此固定为字符串 default。
-30	});	右花括号与第 25 行配对，结束用括号包裹的对象值（含 session_id、transcript_path、cwd）。右圆括号与第 25 行配对，结束包住对象字面量的表达式（含 session_id、transcript_path、cwd）。
-31	const run = async (event: HookEvent, ctx: ExtensionContext, input: Record<string, unknown>, toolName?: string): Promise<Verdict> => {	run 接收事件及输入，可选 toolName 用于筛选钩子；Promise<Verdict> 表示异步返回执行结论。
-32	const verdict = interpret(event, await runHooks(config, event, { ...common(ctx), ...input }, { cwd: ctx.cwd, projectDir: ctx.cwd, toolName }));	合并公共字段和本事件输入，等待匹配的脚本运行，interpret 将它们的退出信息翻成同一个结论。
-33	for (const notice of verdict.notices) ctx.ui.notify(notice, 'warning');	for…of 逐个取出通知，并在 Pi 的界面把它们显示为警告。
-34	if (verdict.stop) { ctx.ui.notify(`钩子要求停止：${verdict.stop}`, 'warning'); ctx.abort(); }	一旦钩子要求停止，先显示理由，再调用 ctx.abort() 取消当前工作。
-35	return verdict;	把已解释的结论交回订阅事件的那一层，那里还会检查拦截或改写字段。
-36	};	右花括号与第 31 行配对，结束 run 箭头函数体。末尾分号结束这条声明或语句。
-38	pi.on('session_start', async (event, ctx) => {	会话启动时再加载钩子配置，回调能得到这一会话独有的 ctx。
-39	const files = options.files?.(ctx) ?? [join(getAgentDir(), 'hooks.json'), ...(ctx.isProjectTrusted() ? [join(ctx.cwd, '.pi', 'hooks.json')] : [])];	若扩展提供 files 回调就采用其结果，否则读用户配置，并且仅在项目受信任时加入项目配置。
-40	const loaded = loadHooksConfig(files);	让 loadHooksConfig 解析选中的文件，取得有效配置以及载入错误。
-41	config = loaded.config;	把成功解析的配置保存在扩展状态中，之后每次触发钩子都从这里选命令。
-42	for (const error of loaded.errors) ctx.ui.notify(`[hooks] ${error}`, 'warning');	一条条显示解析错误，并加上 hooks 前缀方便用户定位出错来源。
-43	sessionContext = (await run('SessionStart', ctx, { source: event.reason === 'resume' ? 'resume' : 'startup' })).context;	根据 event.reason 区分恢复与新启动，运行 SessionStart 并保留钩子返回的上下文。
-44	});	右花括号与第 38 行配对，结束 pi.on 的回调体。右圆括号与第 38 行配对，结束 pi.on 的调用参数。
-67	pi.on('tool_call', async (event, ctx) => {	在工具执行前注册监听，后面的回调还可以在此时改变或阻止调用。
-68	const input = event.input as Record<string, unknown>;	把 event.input 在类型上视为可按键读取的对象。as 不会把内容复制一遍。
-69	const { tool_name, tool_input } = toClaudeTool(event.toolName, input, ctx.cwd);	用 toClaudeTool 翻译工具名字和输入，再通过解构取出供外部脚本使用的两个字段。
-70	const verdict = await run('PreToolUse', ctx, { tool_name, tool_input, tool_use_id: event.toolCallId }, tool_name);	将名字、参数和原调用 ID 一起交给 PreToolUse，等待它决定是否允许执行。
-71	if (verdict.context.length) toolContext.set(event.toolCallId, verdict.context);	如果这次有要补充的上下文，按 toolCallId 暂存，后续只能取到对应调用的那份。
-72	if (verdict.permission === 'ask') {	判定结果为 ask 时，要走用户确认而非直接执行的路径。
-73	if (!ctx.hasUI) return { block: true, reason: `${verdict.block}（钩子要求用户确认，但当前没有界面）` };	无交互界面就无法完成确认，返回 block 并向调用者说明原因。
-74	const ok = await ctx.ui.confirm('钩子要求确认', `${tool_name} ${JSON.stringify(tool_input)}\n\n${verdict.block}`);	带上工具名、实际参数和理由弹出确认框；await 返回布尔选择。
-75	if (!ok) return { block: true, reason: '用户拒绝了这次调用' };	ok 为假时立刻返回拒绝理由，运行时因而不会执行工具。
-76	} else if (verdict.block) {	上一分支未触发时，继续检查结论里有没有直接阻止的理由。
-77	return { block: true, reason: verdict.block };	返回钩子提供的 block 理由，让 Pi 终止这次工具调用。
-78	}	右花括号与第 76 行配对，结束 if 分支（钩子的裁决要求拦住当前操作）。
-79	if (verdict.updatedInput) {	只有脚本给出 updatedInput，才用接下来的代码替换参数。
-80	// Pi 的约定：改参数就地修改 event.input	这里的“就地”指保留同一个对象引用，使 Pi 随后能读到改动。
-81	const next = fromClaudeInput(event.toolName, verdict.updatedInput);	先把外部钩子改写过的字段转换成 Pi 的命名格式，存入 next。
-82	for (const key of Object.keys(input)) delete input[key];	Object.keys 枚举这个对象原有的键，用 delete 清掉旧字段。
-83	Object.assign(input, next);	将 next 的键值写回 input，与 Python 的字典 update 一样更新原对象。
-84	}	右花括号与第 79 行配对，结束 if 分支（钩子提供了替换用的输入参数）。
-87	pi.on('tool_result', async (event, ctx) => {	注册工具运行结束后的回调，这一步能同时拿到输入、输出及错误状态。
-88	const text = event.content.filter(c => c.type === 'text').map(c => c.text).join('\n');	只保留 text 块，取出其中的 text 字段，用换行组成发给脚本的文本。
-89	const { tool_name, tool_input } = toClaudeTool(event.toolName, event.input, ctx.cwd);	使用工具名、原输入和工作目录重建钩子协议中期望的工具描述。
-90	const verdict = await run('PostToolUse', ctx, { tool_name, tool_input, tool_response: toClaudeResponse(event.toolName, text, event.isError), tool_use_id: event.toolCallId }, tool_name);	带上真实结果、错误标志和原调用编号，等待 PostToolUse 回应。
-91	const extra = [...(toolContext.get(event.toolCallId) ?? []), ...verdict.context];	按这次调用的 id 取回执行前留下的上下文，再接上执行后的新增内容。
-92	toolContext.delete(event.toolCallId);	配对完成就从 Map 删除此 id，后面的工具调用不会继续占用这一项。
-93	if (verdict.updatedOutput === undefined && !extra.length) return;	若没有替换输出，也没有额外上下文，直接返回并沿用现有结果。
-94	const base = verdict.updatedOutput !== undefined ? outputText(verdict.updatedOutput) : text;	三元表达式选择这次结果的文本基础：优先取脚本的新输出，否则保留工具原文。
-95	const images = event.content.filter(c => c.type === 'image');	从原内容中单独挑出图片块，改写文字时不丢掉图片。
-96	return {	开始构造要交回 Pi 的结果对象，后面的字段决定这次覆盖哪些输出。
-97	content: [{ type: 'text' as const, text: extra.length ? `${base}\n\n<hook-context event="PostToolUse">\n${extra.join('\n')}\n</hook-context>` : base }, ...images],	把补充上下文附在基础文本后面，再展开图片数组，组成新的 content 块列表。
-98	// 改写了内容，结构化结果也要一起替换，否则旧数据会从另一条路漏出去	文字和结构化数据是两个输出通道，修改文字时也要注意旧结构化结果的去向。
-99	...(verdict.updatedOutput !== undefined ? { structuredContent: undefined } : {}),	如果脚本确实替换了输出，就显式清空 structuredContent，否则展开空对象以沿用原值。
-100	};	右花括号与第 96 行配对，结束 pi.on 的回调 返回的对象（含 content）。末尾分号结束这条声明或语句。
-103	pi.on('message_end', async event => {	在 message_end 时读取已完成的消息，避免拿尚未收全的文本交给停止钩子。
-104	const m = event.message as { role: string; content?: unknown };	这条 as 断言让 TS 知道 role 可读、content 可选；它没有验证实际消息类型。
-105	if (m.role === 'assistant' && Array.isArray(m.content)) lastAssistantText = m.content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('');	只对助手的块数组提取文字，拼成最后回复并保存，供 Stop 钩子随后查询。
-106	});	右花括号与第 103 行配对，结束 pi.on 的回调体。右圆括号与第 103 行配对，结束 pi.on 的调用参数。
-108	// 模型准备停下时：Stop 钩子可以说“还不行”，把原因交给模型，再跑一轮	说明这个监听点的用途：会话准备停下时，把未完成的理由再交给模型。
-109	pi.on('agent_before_settle', async (event, ctx) => {	订阅 agent_before_settle，收到当前 entries 和会话上下文后再决定是否续跑。
-110	const verdict = await run('Stop', ctx, { stop_hook_active: stopHookActive, last_assistant_message: lastAssistantText });	向 Stop 脚本传入上轮是否由它发起、助手末条文本，并等待 verdict。
-111	if (!verdict.block) return;	没有 block 理由说明脚本允许收尾，直接结束回调。
-112	stopHookActive = true;   // 让钩子知道这一轮是它要求的，避免无限循环	设置本轮已由钩子请求续跑的标记，下次脚本据此防止无限重复。
-113	return {	将下面的新增会话条目和继续标志一起作为本次回调结果返回。
-114	entries: [...event.entries, { type: 'custom_message' as const, customType: 'hook-stop', content: `Stop 钩子：${verdict.block}`, display: true }],	复制原条目并在末尾追加 hook-stop 消息，里面带有钩子给出的具体阻止理由。
-115	continue: true,	continue 为真让会话调度器安排后续一轮，这个字段本身不执行模型请求。
-116	};	右花括号与第 113 行配对，结束 pi.on 的回调 返回的对象（含 entries、continue）。末尾分号结束这条声明或语句。
-117	});	右花括号与第 109 行配对，结束 pi.on 的回调体。右圆括号与第 109 行配对，结束 pi.on 的调用参数。
-
-@ extensions/hooks/protocol.ts
-55	export function runCommand(hook: CommandHook, input: object, options: { cwd: string; projectDir: string }): Promise<HookRun> {	runCommand 接收钩子定义、输入和工作目录，返回将来可以 await 的 HookRun。
-56	const command = hook.command.replaceAll('${CLAUDE_PROJECT_DIR}', options.projectDir);	用真实项目目录替换钩子命令中的目录占位符，得到要交给 shell 的命令文本。
-57	return new Promise(resolvePromise => {	Promise 构造器立刻调用这个箭头函数，并传入 resolvePromise。以后调用它，外面的 await 就能拿到结果。
-58	const child = spawn('sh', ['-c', command], {	启动 sh，把 -c 和命令分开作为参数传给 spawn。
-59	cwd: options.cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe'],	选择工作目录，设置独立进程组，并把标准输入、输出及错误都接到管道。
-60	env: { ...process.env, CLAUDE_PROJECT_DIR: options.projectDir },	复制当前环境变量，同时给钩子提供实际的 CLAUDE_PROJECT_DIR。
-61	});	右花括号与第 58 行配对，结束传给 spawn 的对象（含 cwd、detached、stdio）。右圆括号与第 58 行配对，结束 spawn 的调用参数。
-62	let stdout = '';	用一个空字符串积累脚本的正常输出。
-63	let stderr = '';	单独保留标准错误，不把诊断信息混进要解析的标准输出 JSON。
-64	let timedOut = false;	初始状态为尚未超时，由后面的定时器在到期时改成 true。
-65	child.stdout.on('data', d => { stdout += d; });	标准输出收到一块数据，就将它接到 stdout 字符串末尾。
-66	child.stderr.on('data', d => { stderr += d; });	标准错误收到一块数据就追加到 stderr，后续可将其作为失败理由。
-67	const timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid!, 'SIGKILL'); } catch {} }, (hook.timeout ?? 600) * 1000);	把超时秒数转成毫秒设置定时器；超时标志为真后尝试终止这个子进程组。
-68	child.on('error', error => { clearTimeout(timer); resolvePromise({ command, exitCode: null, stdout, stderr: error.message, timedOut, onFailure: hook.onFailure }); });	启动失败也会清定时器，并以含错误信息的结果对象完成 Promise。
-69	child.on('close', code => {	进程 close 时才准备完整结果；回调中的 code 是 Node 收到的退出码。
-70	clearTimeout(timer);	停止超时定时器，避免进程退出后还触发超时处理。
-71	let json: Record<string, any> | undefined;	声明可能为空的结构化结果。脚本没有输出有效 JSON 时这里会保持 undefined。
-72	const trimmed = stdout.trim();	去掉标准输出两端的空白，下一行才检查是否像一个 JSON 对象。
-73	if (code === 0 && trimmed.startsWith('{')) { try { json = JSON.parse(trimmed); } catch {} }	仅当命令成功且输出以左花括号开头才尝试解析，解析失败会保留原始 stdout。
-74	resolvePromise({ command, exitCode: timedOut ? null : code, stdout, stderr, timedOut, onFailure: hook.onFailure, json });	把退出码、两路输出、超时状态和可选 JSON 一次性交给等待 runCommand 的代码。
-75	});	右花括号与第 69 行配对，结束 child.on 的回调体。右圆括号与第 69 行配对，结束 child.on 的调用参数。
-76	child.stdin.on('error', () => {});                 // 钩子不读 stdin 就退出时，写入会失败，忽略即可	忽略子进程提前关闭输入管道时的写入错误，脚本仍可能给出可用的退出信息。
-77	child.stdin.end(JSON.stringify(input));	将事件输入序列化为 JSON 一次写给子进程，然后 end 关闭写端。
-78	});	右花括号与第 57 行配对，结束 Promise 的回调体。右圆括号与第 57 行配对，结束 new Promise 的构造参数。
-79	}	右花括号与第 55 行配对，结束 runCommand 的函数体。
-82	export async function runHooks(config: HooksConfig, event: HookEvent, input: Record<string, unknown>, options: { cwd: string; projectDir: string; toolName?: string }): Promise<HookRun[]> {	runHooks 接收事件、输入、执行选项，返回本事件触发的多次钩子结果。
-83	const commands = new Map<string, CommandHook>();	用 Map 以命令文本作键，避免同一命令因多条匹配规则被重复登记。
-84	for (const m of config[event] ?? []) {	遍历本事件对应的规则，若不存在则遍历空数组。
-85	if (!matches(m.matcher, options.toolName)) continue;	当前工具名不匹配这条规则，就跳到下一条规则。
-86	for (const hook of m.hooks) if (hook.type === 'command' && !commands.has(hook.command)) commands.set(hook.command, hook);	只收集 command 类型且尚未见过的命令，并将它记入待执行的表。
-87	}	右花括号与第 84 行配对，结束从 config[event] ?? [] 逐项取出 m 的循环体。
-88	return Promise.all([...commands.values()].map(hook => runCommand(hook, { hook_event_name: event, cwd: options.cwd, ...input }, options)));	遍历唯一命令，为每个传入事件名和工作目录，用 Promise.all 等待全部结果。
-89	}	右花括号与第 82 行配对，结束 runHooks 的函数体。
-93	/** 退出码 2 = 阻止；其他非零 = 不阻止的错误（除非配置了 onFailure: "block"）；0 = 成功，看 stdout。 */	注释给出退出码约定。0 的结果还需解读 stdout，2 直接表示阻止。
-94	const blocked = (r: HookRun) => r.exitCode === 2 || (r.exitCode !== 0 && r.onFailure === 'block');	blocked 把规则变成布尔判断：退出码 2 或配置为阻止的其他失败会得到 true。
-95	const failureNote = (r: HookRun) => (r.exitCode !== 0 && !blocked(r) ? `钩子出错（${r.timedOut ? '超时' : `退出码 ${r.exitCode}`}），已忽略：${r.command}` : undefined);	失败但未拦截时生成警告，区分超时与普通退出码，其他情况返回 undefined。
-96	const reasonOf = (r: HookRun) => r.stderr.trim() || (r.timedOut ? `钩子超时：${r.command}` : `钩子失败：${r.command}`);	优先用去掉空白后的 stderr 解释失败，错误流为空才组合一条默认原因。
-
-@ extensions/memory/index.ts
-25	pi.on('before_agent_start', (event, ctx) => {	在组装即将发送的请求前监听 before_agent_start，这时还能更新系统提示小节。
-26	if (event.messageType === 'user') lastPrompt = event.prompt;          // 由自定义消息触发的运行没有用户输入	只有消息类型是 user 才记住其 prompt，后面的保存操作可查用户是否明确提起记忆。
-27	// 就地修改结构化的系统提示选项：Pi 会比较小节的变化，只把变化部分作为补丁追加（第 6 章）	扩展直接更新事件里已有的小节，Pi 可据此比较变化并追加对应补丁。
-28	event.systemPromptOptions.sections.memory = getStore(ctx.cwd).promptSection();	从当前 cwd 的存储取出记忆索引提示，写进 systemPromptOptions.sections.memory。
-29	return undefined;	上一步已通过原对象传回修改，这个回调本身没有另一个返回值。
-30	});	右花括号与第 25 行配对，结束 pi.on 的回调体。右圆括号与第 25 行配对，结束 pi.on 的调用参数。
-48	async execute(_id, params: SaveParams, _signal, _onUpdate, ctx) {	这是保存工具被执行时调用的方法；params 是要保存的内容，ctx 给出当前会话环境。
-49	const memories = getStore(ctx?.cwd ?? process.cwd());	若 ctx 存在就用其工作目录；否则 ?? 选择当前进程的工作目录查找存储。
-50	const overwrites = memories.get(params.name)?.status === 'active';	根据同名记忆目前是否 active 判断此次操作是不是覆盖已有的生效条目。
-51	const explicit = userAskedToRemember(lastPrompt);                    // 用户这次说了“记住”	从用户最后的输入判断是否明确提出“记住”，把结果记成布尔值。
-52	const confirmed = explicit || (ctx?.hasUI                            // 或者用户在弹窗里点了确认；没有界面就当作没人确认	用户明确要求时 || 会短路，确认直接成立；否则要看能否弹出界面。
-53	? await ctx.ui.confirm(overwrites ? '覆盖长期记忆？' : '保存长期记忆？', `${params.name}：${params.description}\n\n${params.content}`)	有界面就等待确认，根据是否覆盖选择标题，并让用户看见将要保存的具体内容。
-54	: false);	没有交互界面时，这条三元表达式的后半支给出 false，不能自动当作已确认。
-55	const saved = saveFromModel(memories, params, { explicit, confirmed });	把模型提供的参数和两个授权标记交给 saveFromModel，由存储层决定保存状态。
-56	const text = saved.status === 'active'	根据保存后条目的实际状态选择给调用者的回执。
-57	? `已保存记忆 ${saved.name}，从下一次运行开始生效。`	条目已生效时说明从下次运行开始可以加载，消息里插入保存后的名字。
-58	: `已记录 ${saved.name}，但它需要用户确认（/memory approve ${saved.name}）后才会生效。`;	否则提示条目等待确认，同时给出批准这个特定名字的命令。
-59	return { content: [{ type: 'text', text }], details: saved };	content 给模型读，details 携带保存后的结构化对象给调用方使用。
-60	},	右花括号与第 48 行配对，结束 execute 的函数体。末尾逗号分隔列表中的项目。
-75	return { content: [{ type: 'text', text: `已删除记忆 ${params.name}。` }], details: {} };	返回删除成功的文本块，details 为空对象。
-76	},	右花括号与第 70 行配对，结束 execute 的函数体。末尾逗号分隔列表中的项目。
-77	// #endregion	#endregion 是源码区域结束标记，便于课程构建器定位摘录。
-78	});	右花括号与第 64 行配对，结束传给 pi.registerTool 的对象（含 name、label、description）。右圆括号与第 64 行配对，结束 pi.registerTool 的调用参数。
-80	pi.registerCommand('memory', {	把 memory 登记为斜杠命令，以便用户自行管理记忆。
-81	description: '查看长期记忆：/memory、/memory approve <name>、/memory forget <name>',	命令帮助列出查看、批准、忘记三种入口及需要的参数。
-82	handler: async (args, ctx) => {	异步 handler 在用户执行命令时接收其参数字符串和会话上下文。
-83	const memories = getStore(ctx.cwd);	按当前会话目录取出这个项目使用的记忆存储。
-84	const [action, name] = args.trim().split(/\s+/);	去掉首尾空白，按一个或多个空白分割，前两项分别命名为 action 与 name。
-85	if (action === 'approve' && name) { memories.setStatus(name, 'active'); ctx.ui.notify(`已确认记忆 ${name}`, 'info'); return; }	动作是 approve 且名字存在就改为 active 并通知，return 避免继续走列表分支。
-86	if (action === 'forget' && name) { memories.forget(name); ctx.ui.notify(`已删除记忆 ${name}`, 'info'); return; }	forget 同样要求提供名字，删除后通知用户并结束这条命令。
-87	const all = memories.list();	没有提前返回时，查询目前存储中的所有记忆条目。
-88	ctx.ui.notify(all.length ? all.map(m => `${m.status === 'pending' ? '⏳' : '✓'} ${m.name} — ${m.description}（${m.source}）`).join('\n') : '还没有任何记忆', 'info');	将每项格式化为状态、名字、说明及来源，用换行连接；若列表为空则显示对应提示。
-89	},	右花括号与第 82 行配对，结束 handler 箭头函数体。末尾逗号分隔列表中的项目。
-90	});	右花括号与第 80 行配对，结束传给 pi.registerCommand 的对象（含 description、handler）。右圆括号与第 80 行配对，结束 pi.registerCommand 的调用参数。
-
-@ extensions/memory/store.ts
-11	export type MemoryType = 'user' | 'feedback' | 'project' | 'reference';	联合类型限定记忆类别可以取四个字符串之一，TS 会检查赋值时的拼写。
-12	export type MemoryStatus = 'active' | 'pending';	状态只有 active 和 pending 两种取值，分别表示已生效和待确认。
-14	export interface Memory {	声明一条 Memory 记录应有哪些字段，这个 interface 本身不会创建文件或对象。
-15	name: string;          // 短横线连接的标识，也是文件名	name 是条目的标识，也用于产生其文件名。
-16	description: string;   // 一行摘要：进入索引，用来判断“这条记忆现在相关吗”	description 是可放在目录里的一行简介，详细正文保存在另一个字段。
-17	type: MemoryType;	将 type 字段限制为前面声明的 MemoryType，因此条目必须属于已知类别。
-18	content: string;	content 保存详细文本。提示里通常只列索引，需要细节时再读它。
-19	status: MemoryStatus;  // pending：模型自己决定记的，等用户确认后才生效	status 记录该条目能否出现在给模型的生效索引里。
-20	source: string;        // 来源说明，方便事后审查	source 说明这条记忆是怎样得到或批准的，便于回头审查。
-21	updated: string;       // 最后写入的日期（YYYY-MM-DD）。引用记忆时，模型可以据此判断它有多旧	updated 是最后写入日期的字符串，可用于判断记忆是否可能已经过时。
-22	}	右花括号与第 14 行配对，结束 Memory 接口的字段与方法声明。
-24	export type SaveParams = Pick<Memory, 'name' | 'description' | 'type' | 'content'>;	Pick 从完整 Memory 类型中选出模型提交的四项字段，状态与来源留给程序决定。
-110	/** 索引只列出已生效的记忆，按名字排序（顺序稳定，新增一条只改动一行）。待确认的不进入上下文。 */	解释索引只含已生效条目且顺序稳定，待确认项不会因此进入模型上下文。
-111	private writeIndex() {	这个方法标记为 private，只由存储类的内部流程负责重写索引。
-112	const lines = this.list()	先取出完整条目列表，后续链式调用会逐步从中生成索引文本。
-113	.filter(memory => memory.status === 'active')	filter 只保留 status 严格等于 active 的条目。
-114	.sort((a, b) => a.name.localeCompare(b.name))	用名字的 localeCompare 比较结果排序，让同一批名字的展示次序保持一致。
-115	.map(memory => `- [${memory.name}](${slug(memory.name)}.md) — ${memory.description}`);	将每个条目转成一行 Markdown 链接与摘要，模型可以沿链接定位详细文件。
-116	writeFileSync(join(this.dir, 'MEMORY.md'), lines.join('\n') + (lines.length ? '\n' : ''));	用换行符连接索引并写回 MEMORY.md，非空索引末尾额外保留一个换行。
-117	}	右花括号与第 111 行配对，结束 writeIndex 的函数体。
-119	/** 给系统提示用的一节。限制行数：记忆越来越多时，只放最前面的若干条，避免挤占上下文。 */	为控制占用的上下文长度，提示里只列索引的前若干行。
-120	promptSection(maxLines = 100): string {	声明返回字符串的 promptSection 方法。调用者不传参数时默认最多读 100 行。
-121	const indexFile = join(this.dir, 'MEMORY.md');	将当前存储目录和 MEMORY.md 合成索引文件的位置。
-122	const index = existsSync(indexFile) ? readFileSync(indexFile, 'utf8').trim().split('\n').filter(Boolean) : [];	文件存在才读为 UTF-8，再去首尾空白并按换行拆分；filter(Boolean) 去掉空行。
-123	const shown = index.slice(0, maxLines);	slice(0, maxLines) 选前面的条目，索引本身仍保存在磁盘上。
-124	return [	先用数组分段组装提示，便于末尾统一用换行符连接。
-125	`你有一个跨会话的长期记忆，存放在 ${this.dir}。`,	将实际目录代入提示，使模型知道跨会话记忆存放在哪里。
-126	shown.length ? `已有的记忆（每行一条；需要细节时用 read 读取对应文件）：\n${shown.join('\n')}${index.length > maxLines ? `\n（还有 ${index.length - maxLines} 条未列出）` : ''}` : '目前还没有记忆。',	列出选中的条目；若还有未展示的条目会写明数量，完全没有条目则给空状态提示。
-127	'',	空字符串是记忆清单文字数组的一项，按换行拼接后把前面的已有记忆与后面的内容隔开。
-128	'用 save_memory 保存以后的会话仍然有用、但无法从代码和 git 历史里得到的信息：用户的偏好与纠正、项目的背景与决定、外部资源的位置。',	向模型说明什么信息适合跨会话保存，列举偏好、纠正、背景和资源位置。
-129	'不要保存：代码结构、可以重新查到的事实、本次任务的临时状态、任何密钥。',	这条提示列出不适合保存的内容，特别包括可从代码重查的事实及密钥。
-130	'记忆可能过时：引用其中的文件、函数之前，先确认它们仍然存在。',	告诉模型记忆可能过时，引用其中的文件或函数前需确认当前状态。
-131	].join('\n');	将上面所有提示段落用换行连接为一个字符串，作为方法的返回值。
-132	}	右花括号与第 120 行配对，结束 promptSection 的函数体。
-147	/**	从这里开始文档注释，说明 saveFromModel 如何保存模型提出的记忆。
-148	* 模型调用 save_memory 时走这里。	标出 saveFromModel 是模型调用保存工具时会走的入口。
-149	*  - 用户批准了（说了“记住”或点了确认）：立即生效；	上游注释说明获得批准后条目可以直接生效，有口头要求和弹窗两种确认来源。
-150	*  - 没批准：存为 pending，不进索引，等 /memory approve；	没有批准的新增条目只存作 pending，用户可稍后通过命令确认。
-151	*  - 同名的记忆已经生效、而这次没有批准：拒绝。否则一次没人批准的写入，会把用户确认过的记忆从索引里挤掉。	已经 active 的同名条目需要额外留意，未获批准的覆盖将被拒绝。
-152	*/	到这里结束对 saveFromModel 的文档注释，下一行开始相应声明。
-153	export function saveFromModel(store: MemoryStore, params: SaveParams, approval: Approval): Memory {	函数接收存储、模型参数和批准信息，返回保存后的 Memory 对象。
-154	const existing = store.get(params.name);	按 params.name 查找已存在的同名条目，供下一行判断覆盖。
-155	if (existing?.status === 'active' && !approval.confirmed) {	?. 允许“没有这个条目”。当现有状态是 active 且本次没有确认时，才进入拒绝分支。
-156	throw new Error(`记忆 ${params.name} 已经生效，覆盖它需要用户确认。请把想法告诉用户，由用户决定。`);	抛错并附条目名，让上层知道覆盖需要用户作决定。
-157	}	右花括号与第 155 行配对，结束 if 分支（已有条目仍处于 active 状态，而且更新没有得到确认）。
-158	return store.save({	调用 store.save，并将下面组合出的完整记录作为它的参数。
-159	...params,	将模型可以提供的字段展开到新对象，随后由程序填入状态和来源。
-160	status: approval.confirmed ? 'active' : 'pending',	根据确认结果生成 active 或 pending，模型提交的文字不能自行选择这里的状态。
-161	source: approval.explicit ? '用户在对话中要求记住' : approval.confirmed ? '模型提议，用户在弹窗中确认' : '模型提议，等待用户确认',	根据显式要求、弹窗确认或等待确认写入相应来源，方便后来追溯。
-162	});	右花括号与第 158 行配对，结束传给 store.save 的对象（含 status、source）。右圆括号与第 158 行配对，结束 store.save 的调用参数。
-163	}	右花括号与第 153 行配对，结束 saveFromModel 的函数体。
-
-@ labs/ch20/recorded/live-eval-models.json
-346	{	这里开始一条评测结果对象，记录 merge-intervals 用例在 A Flash 变体的第 2 次运行。
-347	"case": "merge-intervals",	case 是评测题目标识，这条记录来自合并区间题。
-348	"variant": "A Flash",	variant 给出被测条件的名字，这一次使用 A Flash。
-349	"run": 2,	run 为 2，表示这个条件的第 2 次重复运行。
-350	"pass": true,	pass 为 true，表示这一条观测满足该任务的通过条件。
-351	"note": "隐藏测试通过",	note 记下判定依据，在这次观测中是隐藏测试通过。
-352	"turns": 18,	turns 记录这一次运行共经历 18 轮。
-353	"toolCalls": 21,	toolCalls 为 21，统计的是工具调用次数，一轮里可能有多次调用。
-354	"input": 59101,	input 为 59101。课程评测器按各次请求的历史长度累计估算输入 token，所以它也计入多轮间重复发送的上下文。
-355	"ms": 157650	ms 用毫秒表示耗时。157650 毫秒换算为 157.65 秒。
-356	},	右花括号结束第 346 行开始的评测对象，其通过情况、工具次数和耗时均属这次运行。逗号将其与下一条记录分开。
-
-@ labs/fixtures/hooks/require-tests.mjs
-1	// Stop：模型说“做完了”，但没提到测试通过——不让它停，要求先跑测试。	这是一个 Stop 钩子示例，在助手准备结束时检查它是否报告过测试通过。
-2	// stop_hook_active 为 true 表示这一轮本来就是 Stop 钩子要求的；再拦就可能无限循环，所以放行。	stop_hook_active 表示上轮已经由钩子触发，脚本会据此避免反复拦住同一次任务。
-3	let raw = '';	先用空字符串积累标准输入中的 JSON，随后才一起解码。
-4	for await (const chunk of process.stdin) raw += chunk;	for await 一块一块读取 stdin 并追加到 raw，管道关闭才离开循环。
-5	const { stop_hook_active, last_assistant_message } = JSON.parse(raw);	JSON.parse 还原对象，对象解构只取出后面要用的两个字段。
-6	if (!stop_hook_active && !/测试通过|tests? pass/i.test(last_assistant_message ?? '')) {	上轮未触发且文字中没有声明测试通过才进入分支。正则只检查表述，不能证明测试真的运行过。
-7	console.log(JSON.stringify({ decision: 'block', reason: '结束之前请先运行 npm test，并报告结果。' }));	打印一行 JSON 给主程序，其中 block 和 reason 请求继续工作并说明原因。
-8	}	右花括号与第 6 行配对，结束 if 分支（停止钩子未发生自调用，且最后一条助手消息未包含测试通过的文字）。
-
-@ labs/fixtures/mox-project/src/cli.ts
-1	const [command, ...rest] = process.argv.slice(2);	跳过 Node 可执行文件和脚本路径，将余下参数的首项取作命令，其余收进 rest 数组。
-2	if (command === 'add') console.log('已记录：' + rest.join(' '));	命令是 add 时把 rest 用空格拼回文字并打印。从这行看不到文件写入。
-3	else if (command === 'search') console.log('搜索：' + rest.join(' '));	search 分支只打印搜索词，这里没有实现查询数据。
-4	else console.log('用法：mox add <内容> | mox search <关键词>');	未识别命令时给出两种调用格式。
-
 @ packages/coding-agent/docs/codemode.md
 3	The `codemode` tool lets the model write a JavaScript script that calls pi's other tools and runs non-LLM models, such as classifiers and image models. Only the script's output reaches the model, so a script can run calls in parallel and filter large results before the model sees them. To turn it on, see [Enable codemode](cli.md#enable-codemode).	codemode 允许模型提交一段 JavaScript，在脚本里调用多个工具并筛选结果。发送给模型的是脚本选择输出的内容。
 5	## Scripts	Scripts 小节规定模型可以交给 codemode 哪种脚本，以及该脚本运行在哪里。
@@ -1209,3 +918,55 @@
 51	readonly traceId: string;	在追踪级别同样保留 traceId，方便按这条操作链查找全部记录。
 52	readonly spans: readonly StoredSpan[];	spans 是只读的 StoredSpan 数组，包含这条追踪内已经保存的各段快照。
 53	}	右花括号与第 50 行配对，结束 StoredTrace 接口的字段与方法声明。
+
+@ packages/coding-agent/package.json
+1	{	这份 JSON 对象是命令行包的发布清单。
+2	"name": "@earendil-works/pi-coding-agent",	npm 用这个带组织名的包名查到官方 Pi CLI，安装后的命令名另见 bin。
+3	"version": "1.5.0",	当前源码清单声明版本 1.5.0，可与终端的 pi --version 对照。
+4	"description": "Coding agent CLI with read, bash, edit, write tools and session management",	这是包被发布或搜索时显示的说明，概括工具和会话管理功能。
+5	"type": "module",	Node 将这个包里的 .js 默认作为 ECMAScript 模块加载。
+6	"piConfig": {	piConfig 把 Pi 自己使用的包配置放在一个子对象中。
+7	"configDir": ".pi"	configDir 给出 Pi 配置目录的名称 .pi。
+8	},	结束 piConfig 子对象，回到包清单的顶层字段。
+9	"bin": {	bin 描述安装包时要提供哪些终端命令，以及每个命令对应的入口。
+10	"pi": "dist/bundle/cli.js"	命令 pi 对应包内构建后的 dist/bundle/cli.js，这一行连接了终端名字和实际执行的文件。
+11	},	结束命令入口映射，接下来仍可声明程序导入时使用的入口。
+12	"main": "./dist/index.js",	main 指向 JavaScript 包的主入口 dist/index.js，供按包名加载时解析。
+
+@ packages/coding-agent/test/tools.test.ts
+101	it("should truncate files exceeding line limit", async () => {	注册一个异步测试，用超过行数上限的真实文件检查 read 如何截断。
+102	const testFile = join(testDir, "large.txt");	join 将测试临时目录和 large.txt 组合成文件路径，供下一步写入和读取。
+103	const lines = Array.from({ length: 2500 }, (_, i) => `Line ${i + 1}`);	Array.from 创建 2500 个字符串，i 从 0 开始，i + 1 使第一行写作 Line 1。
+104	writeFileSync(testFile, lines.join("\n"));	用换行符连接这些字符串，再把整份内容写到刚指定的文件里。
+106	const result = await readTool.execute("test-call-3", { path: testFile });	等待官方 read 工具读取该文件；此测试直接调用 execute，因此调用标识 test-call-3 由测试传入。
+107	const output = getTextOutput(result);	从工具返回的内容块中提取文本，给下面的断言读取。
+109	expect(output).toContain("Line 1");	断言输出里含第一行，检查返回内容从文件开头开始。
+110	expect(output).toContain("Line 2000");	断言第 2000 行仍在输出中，说明上限对应的最后一行被保留下来。
+111	expect(output).not.toContain("Line 2001");	断言输出里不再出现第 2001 行的正文，检查截断边界的另一侧。
+112	expect(output).toContain("[Showing lines 1-2000 of 2500. Use offset=2001 to continue.]");	检查工具附加的提示同时给出当前范围、总行数和下次应传的 offset=2001。
+113	});	结束这个 read 行数边界的异步测试。
+329	it("should fail if text appears multiple times", async () => {	注册一个测试，检查同一 oldText 在文件中出现多次时，官方 edit 工具怎样拒绝修改。
+330	const testFile = join(testDir, "edit-test.txt");	在测试目录内构造 edit-test.txt 的完整路径，接下来真实写入这个文件。
+331	const originalContent = "foo foo foo";	将三个相同的 foo 放进原始文本，使本次编辑有三个候选位置。
+332	writeFileSync(testFile, originalContent);	把 originalContent 写到磁盘，给接下来的 execute 调用一个确实存在的输入文件。
+334	await expect(	把下面的异步调用交给 expect，并等待整条异步断言执行完。
+335	editTool.execute("test-call-7", {	调用官方 edit 的 execute；test-call-7 是这个上游工具单测直接传入的标识。
+336	path: testFile,	将刚写好的测试文件路径传给 edit，指定此次修改的目标。
+337	edits: [{ oldText: "foo", newText: "bar" }],	edits 数组里只有一项，请求把 foo 改成 bar，却没有给出能定位某一次出现的上下文。
+338	}),	结束编辑参数对象和 execute 调用；其返回的 Promise 继续交给 expect。
+339	).rejects.toThrow(/Found 3 occurrences/);	断言 Promise 被拒绝，且错误消息能匹配“Found 3 occurrences”这个正则；误编辑成功也会让测试失败。
+340	});	结束这个多处匹配必须报错的测试。
+
+@ packages/coding-agent/examples/extensions/permission-gate.ts
+13	pi.on("tool_call", async (event, ctx) => {	注册异步的工具调用前监听者。event 带来工具名和输入，ctx 提供本次运行的界面能力。
+14	if (event.toolName !== "bash") return undefined;	若工具名不是 bash 就提前返回 undefined，这个示例不会拦截其他工具。
+16	const command = event.input.command as string;	从 bash 工具输入取出命令；as string 告诉 TS 按字符串看待它，不会在运行时改写命令。
+17	const isDangerous = dangerousPatterns.some((p) => p.test(command));	some 找到第一个匹配命令文字的正则表达式就返回 true，并把判断结果记在 isDangerous。
+19	if (isDangerous) {	只有命令命中上述匹配规则时，才进入需要确认的流程。
+20	if (!ctx.hasUI) {	检查运行环境能否提供用户界面；没有界面时，接下来走直接阻止的分支。
+21	// In non-interactive mode, block by default	上游注释解释了默认决策：命中规则却无法交互确认时，要阻止运行。
+22	return { block: true, reason: "Dangerous command blocked (no UI for confirmation)" };	将 block 和可读理由返回给 Pi；先行返回意味着既不会弹出选择框，也不会放行这次调用。
+23	}	无界面分支到此结束，能执行后面选择框的场合已经具备界面能力。
+25	const choice = await ctx.ui.select(`⚠️ Dangerous command:\n\n  ${command}\n\nAllow?`, ["Yes", "No"]);	等待用户在 Yes 和 No 之间选择。模板字符串将实际命令放进问题，便于用户核对。
+27	if (choice !== "Yes") {	只有准确选中字符串 Yes 才算批准；选择 No 或关闭选择框都满足此条件。
+28	return { block: true, reason: "Blocked by user" };	返回带理由的阻止决定，Pi 可将它转换为本次工具调用的错误结果。

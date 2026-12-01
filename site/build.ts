@@ -6,22 +6,22 @@
 // 正文是 course/*.md。除了普通 Markdown，还支持几种指令：
 //   @pi packages/agent/src/agent-loop.ts#L172-L190   摘录 Pi 源码（固定版本，构建时校验）；#符号名、#region:名字 也可以
 //   @pi packages/agent/src/agent-loop.ts#runLoop      按名字摘录一个函数 / 类型
-//   @code mox/src/loop.ts#runLoop                     摘录本仓库的代码；mox/ 是 Mox-agent 仓库的子模块，链接指向它的固定提交
-//   @lab node labs/ch03/compare.ts truncated | md     构建时真正运行实验，把输出嵌进页面
-//   @record node labs/ch01/show-real.ts | md          读取保存的记录，把其出处与本地运行区分开
-//   @trace node labs/ch01/trace-real.ts               生成可交互的消息回放
+//   @code <file>#L1-L4                               展示课程仓库中记录实验的文件
+//   @lab <command> | md                               构建时真正运行实验，把输出嵌进页面
+//   @record node labs/ch01/pi-evidence.mjs summary | md          读取保存的记录，把其出处与本地运行区分开
+//   @trace node labs/ch01/pi-evidence.mjs trace               生成可交互的消息回放
 //   @figure assets/xxx.png 说明文字                    插图；@figure pending 说明文字 显示待补插画
 //   ::: predict / ??? / :::                           先预测再揭晓
 //   ::: interview 问题 / :::                           面试题（汇总到面试题库页面）
 //   ::: note|warn|insight|compare|build 标题 / :::    提示框
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import MarkdownIt from 'markdown-it';
 import { createHighlighter } from 'shiki';
 import { PI, chapters, parts } from '../course/syllabus.ts';
-import { layout, homePage, interviewPage, mapPage, moxMark, setSections, sourceIndexPage, type PageMeta } from './templates.ts';
+import { layout, homePage, interviewPage, mapPage, setSections, sourceIndexPage, type PageMeta } from './templates.ts';
 import { numberChapter, parseSteps, renderSteps, renderTabs } from './book.mjs';
 
 import { renderLineGuide, plainCodeRows } from './static/line-guide.js';
@@ -31,6 +31,13 @@ import { courseMap } from '../scripts/course-map.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = join(ROOT, 'site/dist');
+// Only reviewed, redacted records are made available as downloads.
+const evidenceFiles = [
+  'labs/ch01/recorded/pi-minimax-read.json',
+  'labs/ch07/recorded/pi-session-rpc.json',
+  'labs/ch08/recorded/pi-manual-compact.json',
+];
+const repoBlob = 'https://github.com/Jialei-03/learn-pi-agent/blob/main/';
 const PI_SRC = process.env.PI_SRC ?? join(ROOT, '../pi-v1.5.0');
 const CHECK_ONLY = process.argv.includes('--check');
 const ONLY = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1]?.split(',') : undefined;
@@ -40,10 +47,6 @@ const errors: string[] = [];
 
 // ── Pi 源码版本校验：摘录必须来自固定的提交 ──────────────────────────
 const piHead = execFileSync('git', ['-C', PI_SRC, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-// mox 是子模块：课程固定在子模块记录的那个提交上
-const MOX_COMMIT = execFileSync('git', ['-C', ROOT, 'ls-tree', 'HEAD', 'mox'], { encoding: 'utf8' }).split(/\s+/)[2] ?? '';
-const moxHead = execFileSync('git', ['-C', join(ROOT, 'mox'), 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-if (MOX_COMMIT && moxHead !== MOX_COMMIT) console.warn(`提示：mox 子模块位于 ${moxHead.slice(0, 7)}，课程记录的是 ${MOX_COMMIT.slice(0, 7)}（git submodule update 可以对齐）`);
 if (piHead !== PI.commit) throw new Error(`PI_SRC (${PI_SRC}) 位于 ${piHead}，课程固定在 ${PI.version} = ${PI.commit}`);
 
 const highlighter = await createHighlighter({
@@ -148,9 +151,7 @@ function renderExcerpt(kind: 'pi' | 'code', args: string, where: { slug: string;
   const lineCount = ex.end - ex.start + 1;
   const url = kind === 'pi'
     ? `${PI.repo}/blob/${PI.commit}/${ex.file}#L${ex.start}-L${ex.end}`
-    : ex.file.startsWith('mox/')
-      ? `https://github.com/Jialei-03/Mox-agent/blob/${moxHead}/${ex.file.slice(4)}#L${ex.start}-L${ex.end}`
-      : `https://github.com/Jialei-03/learn-pi-agent/blob/main/${ex.file}#L${ex.start}-L${ex.end}`;
+    : `https://github.com/Jialei-03/learn-pi-agent/blob/main/${ex.file}#L${ex.start}-L${ex.end}`;
   if (kind === 'pi') citations.push({ chapter: where.slug, title: where.title, file: ex.file, start: ex.start, end: ex.end, url });
   let source = `Pi ${PI.version}`;
   if (kind === 'pi') {
@@ -158,11 +159,7 @@ function renderExcerpt(kind: 'pi' | 'code', args: string, where: { slug: string;
     else if (ex.file.includes('/test/')) source += ' · 上游测试';
     else if (ex.file.includes('/docs/') || ex.file.endsWith('README.md')) source += ' · 上游文档';
   }
-  if (kind === 'code') {
-    if (ex.file.startsWith('mox/')) source = 'mox 客户端';
-    else if (ex.file.startsWith('extensions/')) source = '课程扩展示例';
-    else source = '课程仓库';
-  }
+  if (kind === 'code') source = '课程仓库';
   const badge = `<span class="src-badge ${kind}">${source}</span>`;
   const label = opts.title ? `<span class="src-title">${esc(decodeURIComponent(opts.title))}</span>` : '';
   const collapsed = opts.collapse === 'true' || (opts.collapse !== 'false' && lineCount > 60);
@@ -177,7 +174,7 @@ ${collapsed ? `<button class="expand" type="button">展开全部 ${lineCount} �
 function runLab(command: string, where: string, mergeStderr = true) {
   try {
     // 用 shell 运行，允许 `cd 目录 && 命令`；stderr 合并进输出，和读者在终端里看到的一致
-    return execFileSync('sh', ['-c', mergeStderr ? `${command} 2>&1` : command], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, MOX_API_KEY: '', FORCE_COLOR: '0' }, timeout: 60_000 });
+    return execFileSync('sh', ['-c', mergeStderr ? `${command} 2>&1` : command], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, FORCE_COLOR: '0' }, timeout: 60_000 });
   } catch (error: any) {
     // stderr 已经合并进 stdout：失败时把输出的最后几行带上，CI 日志里才看得到原因
     const output = `${error.stdout ?? ''}${error.stderr ?? ''}`.trim() || error.message;
@@ -251,12 +248,12 @@ function renderFigure(args: string, where: string) {
   const [src, ...captionParts] = args.trim().split(/\s+/);
   const caption = captionParts.join(' ');
   if (src === 'pending') {
-    return `<figure class="figure pending"><div class="pending-art" aria-hidden="true">${moxMark(64)}</div><figcaption><strong>插画待生成</strong>${esc(caption)}</figcaption></figure>`;
+    return `<figure class="figure pending"><div class="pending-art" aria-hidden="true"><img src="../static/product-icon.svg" alt="" width="64" height="64"></div><figcaption><strong>插画待生成</strong>${esc(caption)}</figcaption></figure>`;
   }
   if (!existsSync(join(ROOT, src))) {
-    // 插画还没生成：显示占位卡片，图片文件一出现就会自动替换（需求见 assets/course/BRIEFS.md）
+    // 预览时保留说明，使缺少的图片可见。
     console.warn(`  待生成插画：${src}（${where}）`);
-    return `<figure class="figure pending"><div class="pending-art" aria-hidden="true">${moxMark(64)}</div><figcaption><strong>插画待生成 · ${esc(src.split('/').pop()!)}</strong>${esc(caption)}</figcaption></figure>`;
+    return `<figure class="figure pending"><div class="pending-art" aria-hidden="true"><img src="../static/product-icon.svg" alt="" width="64" height="64"></div><figcaption><strong>插画待生成 · ${esc(src.split('/').pop()!)}</strong>${esc(caption)}</figcaption></figure>`;
   }
   usedAssets.add(src);
   // 有 cwebp 时额外生成一份 WebP（体积约为 PNG 的十分之一），浏览器支持就用它；PNG 仍然是点开大图时的原图
@@ -264,7 +261,7 @@ function renderFigure(args: string, where: string) {
   return `<figure class="figure"><a href="../${src}" target="_blank" rel="noopener"><picture>${webp}<img src="../${src}" alt="${esc(caption)}" loading="lazy"></picture></a>${caption ? `<figcaption>${esc(caption)}</figcaption>` : ''}</figure>`;
 }
 const HAS_CWEBP = (() => { try { execFileSync('cwebp', ['-version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
-const usedAssets = new Set<string>(['assets/course/ch01-harness.png']);
+const usedAssets = new Set<string>();
 
 
 // ── 分步动画图：@steps 命令输出 { title, frames: [{ note, mermaid }] } ──────
@@ -285,7 +282,9 @@ const md: MarkdownIt = new MarkdownIt({
 // 外部链接新窗口打开；标题加锚点
 md.renderer.rules.link_open = (tokens, i, options, _env, self) => {
   const href = tokens[i].attrGet('href') ?? '';
-  if (/^https?:/.test(href)) { tokens[i].attrSet('target', '_blank'); tokens[i].attrSet('rel', 'noopener'); }
+  const evidence = evidenceFiles.find(path => href === repoBlob + path);
+  if (evidence) tokens[i].attrSet('href', '../evidence/' + basename(evidence));
+  else if (/^https?:/.test(href)) { tokens[i].attrSet('target', '_blank'); tokens[i].attrSet('rel', 'noopener'); }
   return self.renderToken(tokens, i, options);
 };
 md.renderer.rules.fence = (tokens, i) => {
@@ -374,7 +373,7 @@ function preprocess(source: string, where: { slug: string; title: string }) {
       if (type === 'steps') {
         html = renderSteps(title, parseSteps(body.join('\n')));
       } else if (type === 'tabs') {
-        html = renderTabs(body, text => inner(text));
+        html = renderTabs(body, inner);
       } else if (type === 'predict') {
         const split = body.findIndex(l => /^\?\?\?\s*$/.test(l));
         const question = inner(body.slice(0, split < 0 ? body.length : split).join('\n'));
@@ -456,11 +455,15 @@ for (const chapter of selected) {
   const path = join(ROOT, 'course', `${chapter.slug}.md`);
   if (!existsSync(path)) continue;
   const text = readFileSync(path, 'utf8');
-  for (const [, commit, file, line] of text.matchAll(/https:\/\/github\.com\/earendil-works\/pi\/blob\/([0-9a-f]+)\/([^#)\s]+)(?:#L(\d+))?/g)) {
+  for (const [, commit, file, start, end] of text.matchAll(/https:\/\/github\.com\/earendil-works\/pi\/blob\/([0-9a-f]+)\/([^#)\s]+)(?:#L(\d+)(?:-L(\d+))?)?/g)) {
     if (commit !== PI.commit) { errors.push(`${chapter.slug}: 链接使用了非固定提交 ${commit.slice(0, 7)}`); continue; }
     const target = join(PI_SRC, file);
     if (!existsSync(target)) { errors.push(`${chapter.slug}: 链接指向不存在的文件 ${file}`); continue; }
-    if (line && Number(line) > readFileSync(target, 'utf8').split('\n').length) errors.push(`${chapter.slug}: ${file}#L${line} 超出文件长度`);
+    if (start) {
+      const lines = readFileSync(target, 'utf8').replace(/\n$/, '').split('\n').length;
+      if (Number(start) < 1 || Number(start) > Number(end ?? start) || Number(end ?? start) > lines)
+        errors.push(`${chapter.slug}: ${file} 的引用行号 ${start}–${end ?? start} 超出有效范围 1–${lines}`);
+    }
   }
 }
 
@@ -481,7 +484,10 @@ const MAP = courseMap({
 });
 if (!ONLY) {
   pages.push({ file: 'map.html', html: mapPage(MAP.html) });
-  pages.push({ file: 'index.html', html: homePage() });
+  const run = JSON.parse(readFileSync(join(ROOT, 'labs/ch01/recorded/pi-minimax-read.json'), 'utf8'));
+  const read = run.events.find((event: { type: string; toolName?: string }) => event.type === 'tool_execution_start' && event.toolName === 'read');
+  pages.push({ file: 'index.html', html: homePage({ model: run.model, requests: run.requests.length,
+    tool: read.toolName, ...read.args, id: read.toolCallId }) });
   pages.push({ file: 'interview.html', html: interviewPage(interviews) });
   pages.push({ file: 'sources.html', html: sourceIndexPage(citations) });
 }
@@ -514,6 +520,10 @@ for (const asset of usedAssets) {
     }
     cpSync(cached, join(OUT, asset.replace(/\.png$/, '.webp')));
   }
+}
+mkdirSync(join(OUT, 'evidence'), { recursive: true });
+for (const path of evidenceFiles) {
+  cpSync(join(ROOT, path), join(OUT, 'evidence', basename(path)));
 }
 mkdirSync(join(OUT, 'engineering'), { recursive: true });
 writeFileSync(join(OUT, 'engineering/architecture.canvas'), MAP.canvas);

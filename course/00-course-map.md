@@ -84,12 +84,12 @@ time: 15 分钟
 
 ## 一次回车经过哪些代码
 
-下面沿着源码走一遍「助手请求读 README，读完给出回答」这条分支。图中两次请求是为了解释调用顺序。第 1 章另有带日期、模型名和实际请求次数的运行记录。
+第 1 章的 Pi CLI 实录中，第一轮请求读 README 第 13–15 行，第二轮收到工具结果并回答。先沿着 Pi 源码看看这两次请求之间发生了什么。图的界面部分展示交互式终端如何订阅事件；录制时使用的是同一款 CLI 的 JSON 模式，可以直接读到它输出的事件。
 
 1. **收到输入。** [`AgentSession.prompt()`](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/coding-agent/src/core/agent-session.ts#L2113) 处理输入事件、命令和模板。普通提问进入本次会话，随后由 [`this.agent.prompt(messages)`](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/coding-agent/src/core/agent-session.ts#L1920) 交给循环层。
 2. **准备本次运行。** [`runAgentLoop()`](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/agent/src/agent-loop.ts#L111) 把新输入接到已有消息后面，发出开始事件，再进入 `runLoop()`。
-3. **发送模型请求。** [`streamAssistantResponse()`](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/agent/src/agent-loop.ts#L390) 准备模型能接收的消息，调用相应的适配器。例如 [Anthropic 适配器](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/ai/src/api/anthropic-messages.ts#L653) 组装并发送 HTTP 请求。服务端可以在同一条响应里陆续发来多个事件，这种传输方式叫 SSE（Server-Sent Events）。
-4. **读文件。** 假设这次回复带有完整的 `read` 调用。[循环的分支](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/agent/src/agent-loop.ts#L267) 把调用交给工具执行流程。文本文件的[读取操作](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/coding-agent/src/core/tools/read.ts#L154)发生在工具内部。
+3. **发送模型请求。** [`streamAssistantResponse()`](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/agent/src/agent-loop.ts#L390) 准备模型能接收的消息，调用相应的适配器。这次的 [OpenAI 兼容适配器](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/ai/src/api/openai-completions.ts#L365-L385) 组装并发送 HTTP 请求。服务端可以在同一条响应里陆续发来多个事件，这种传输方式叫 SSE（Server-Sent Events）。
+4. **读文件。** 第一轮响应里确实有一个完整的 `read` 调用。[循环的分支](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/agent/src/agent-loop.ts#L267) 把调用交给工具执行流程。文本文件的[读取操作](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/coding-agent/src/core/tools/read.ts#L154)发生在工具内部。
 5. **把结果带回去。** 同一分支的 `currentContext.messages.push(result)` 让下一次请求可以带上读取结果。这时模型才有文件内容可供总结。
 6. **显示和保存。** 界面在运行过程中就能收到事件。对于普通对话消息，会话层收到 `message_end` 后把完成的消息交给 [`sessionManager.appendMessage()`](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/coding-agent/src/core/agent-session.ts#L1163)。所以屏幕上文字逐步出现，和会话里多出一条完整消息，是两个时点。
 
@@ -103,7 +103,7 @@ sequenceDiagram
   participant P as packages/ai
   participant H as 模型 API
   rect rgb(255, 230, 213)
-    U->>S: 回车：README 讲了什么？
+    U->>S: 读取 README 的第 13–15 行
     Note over S: 不是 /命令<br/>展开提示模板<br/>包成 user 消息
     S->>L: agent.prompt()
   end
@@ -115,14 +115,14 @@ sequenceDiagram
   participant L as runLoop
   participant P as packages/ai
   participant H as 模型 API
-  U->>S: 回车：README 讲了什么？
+  U->>S: 读取 README 的第 13–15 行
   Note over S: 不是 /命令<br/>展开提示模板<br/>包成 user 消息
   S->>L: agent.prompt()
   rect rgb(255, 230, 213)
     Note over L: 创建取消信号<br/>标记正在运行
     L->>L: runAgentLoop<br/>进入 runLoop
   end
---- **循环开始转。** `runLoop` 把上下文交给 `streamAssistantResponse()`，它调用模型层的流式函数；Anthropic 适配器把统一格式的消息翻译成请求体，发出 HTTP 请求。
+--- **循环开始转。** `runLoop` 把上下文交给 `streamAssistantResponse()`，它调用模型层的流式函数；OpenAI 兼容适配器把统一格式的消息翻译成请求体，发出 HTTP 请求。
 %%{init: {"sequence":{"width":110,"actorMargin":10,"messageFontSize":14,"noteFontSize":13,"actorFontSize":13,"mirrorActors":false,"boxMargin":6,"messageMargin":28,"noteMargin":6}}}%%
 sequenceDiagram
   participant U as 界面
@@ -130,7 +130,7 @@ sequenceDiagram
   participant L as runLoop
   participant P as packages/ai
   participant H as 模型 API
-  U->>S: 回车：README 讲了什么？
+  U->>S: 读取 README 的第 13–15 行
   Note over S: 不是 /命令<br/>展开提示模板<br/>包成 user 消息
   S->>L: agent.prompt()
   Note over L: 创建取消信号<br/>标记正在运行
@@ -147,7 +147,7 @@ sequenceDiagram
   participant L as runLoop
   participant P as packages/ai
   participant H as 模型 API
-  U->>S: 回车：README 讲了什么？
+  U->>S: 读取 README 的第 13–15 行
   Note over S: 不是 /命令<br/>展开提示模板<br/>包成 user 消息
   S->>L: agent.prompt()
   Note over L: 创建取消信号<br/>标记正在运行
@@ -166,7 +166,7 @@ sequenceDiagram
   participant L as runLoop
   participant P as packages/ai
   participant H as 模型 API
-  U->>S: 回车：README 讲了什么？
+  U->>S: 读取 README 的第 13–15 行
   Note over S: 不是 /命令<br/>展开提示模板<br/>包成 user 消息
   S->>L: agent.prompt()
   Note over L: 创建取消信号<br/>标记正在运行
@@ -187,7 +187,7 @@ sequenceDiagram
   participant L as runLoop
   participant P as packages/ai
   participant H as 模型 API
-  U->>S: 回车：README 讲了什么？
+  U->>S: 读取 README 的第 13–15 行
   Note over S: 不是 /命令<br/>展开提示模板<br/>包成 user 消息
   S->>L: agent.prompt()
   Note over L: 创建取消信号<br/>标记正在运行
@@ -211,11 +211,11 @@ sequenceDiagram
 
 @pi packages/coding-agent/src/core/tools/read.ts#L154-L156 hl=154-155
 
-下面直接调用这个版本的 Pi 工具，读取它自己的 `packages/coding-agent/package.json`，并要求 `limit: 3`。框里是构建本站时在磁盘上实际读到的前三行和工具附加的续读提示。这里单独观察读文件这一步，全程在本机完成。
+可以先在终端运行 `pi --version`。本课程与这次实际运行使用的版本都是 `1.5.0`。想知道终端里的 `pi` 究竟启动了谁，可以查看官方包清单。`name` 和 `version` 分别给出包名和版本，`bin.pi` 将命令名指向已打包的 CLI 入口。Node 启动那个入口以后，才会依照所选模式创建会话、装配工具并接收问题。
 
-@lab node labs/ch00/read-package.ts
+@pi packages/coding-agent/package.json#L1-L12 hl=2-3,9-11
 
-返回文本里的包名和版本来自文件。最后的 `offset=4` 来自工具实现，告诉调用者下次可以从第 4 行继续。第 1 章再把这个结果放回完整的消息循环。
+要观察一次真的文件读取，可以直接阅读[第 1 章](01-from-api-to-agent.md)的运行记录。先找助手提出的 `read`，再找同一 ID 的工具结果。前者只有“要打开哪个文件”的参数，后者才带有读到的正文。
 
 ## 用 Python 的思路读第一段 TypeScript
 
@@ -238,7 +238,7 @@ sequenceDiagram
 | 工具循环、会话存储、系统提示 | Pi 核心包 | 这些路径参与处理普通的聊天请求。 |
 | MCP 外部工具接入 | 随 Pi 发布的内置扩展 | 注册表中标有 `builtin: true`。连接哪些服务器取决于配置。 |
 | 子 Agent、Plan Mode、权限确认、Git 检查点 | 上游的 `examples/extensions/` | 这些代码展示 Pi 的扩展 API 能做到什么；是否生效取决于是否加载相应扩展。 |
-| 跨会话笔记、规则式权限等课程示例 | 课程仓库的 `extensions/` | 行为由这个具体扩展定义。阅读时可以追到它订阅哪个 Pi 事件，以及它改变了什么。 |
+| 项目协作说明 | 工作目录或其祖先目录中的 `AGENTS.md` 等文件 | 由资源加载器读取，作为系统提示的一部分发给模型；发现顺序见第 6 章。 |
 
 这是 MCP 等内置扩展的注册位置。数组里每个对象描述一个扩展，`factory` 指向创建扩展的函数。
 
@@ -250,7 +250,7 @@ sequenceDiagram
 - **想知道关掉终端后为什么还能续聊。** [第 7 章](07-sessions.md)讲磁盘上的 JSONL 会话树，[第 8 章](08-compaction.md)讲历史超过模型窗口后怎样选摘要与最近消息。
 - **想把 Pi 接到 Python 或自己的界面。** [第 19 章](19-sdk-rpc.md)讲 RPC 和 TypeScript SDK。RPC 让另一个进程通过标准输入输出与 Pi 交换一行一条的 JSON；SDK 让 TypeScript 程序在同一进程里创建会话、订阅事件。
 
-正文代码框上方标明出处。**Pi v1.5.0** 可以点到对应提交与行号；**上游扩展示例**来自同一个提交的示例目录；**课程扩展示例**来自本仓库。第 1、2 章的 MiniMax 记录另外注明采集来源。第 1 章记录使用的客户端叫 mox，你可以直接阅读页面上的请求和结果。
+正文的 **Pi v1.5.0** 代码框可直接打开对应提交与行号。标为上游扩展示例的代码来自同一个提交的示例目录。第 1、2 章把 Pi CLI 的工具事件和模型接口实际返回的字段放在一起，可以沿着同一次读取在两种记录里找同一个调用 ID。
 
 ## 常见问题
 

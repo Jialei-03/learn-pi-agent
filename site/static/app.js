@@ -32,7 +32,7 @@ if (location.pathname === homePath || location.pathname === homePath + 'index.ht
     '17-security-guardrails-and-governance': 'chapters/14-permissions.html',
     '18-observability-evaluation-and-harness-engineering': 'chapters/20-evals.html',
     glossary: archive + 'references/glossary.md',
-    'mox-ip': archive + 'references/mox-ip.md',
+    'mox-ip': 'chapters/00-course-map.html',
     'open-source-agent-reading': archive + 'references/open-source-agent-reading.md',
     papers: archive + 'references/papers.md',
     'source-map': 'map.html',

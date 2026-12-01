@@ -45,9 +45,7 @@ time: 40 分钟
 
 @pi packages/coding-agent/src/core/resource-loader.ts#L260-L302
 
-这份本地输出来自临时目录中的真实文件。课程脚本创建文件并调用 Pi 的资源加载器，没有请求模型。同一目录同时有 AGENTS.md 和 CLAUDE.md 时，可以直接从输出核对留下了哪一个。
-
-@lab node labs/ch06/context-files.ts
+可以直接在本课固定的 Pi 仓库里对照这条规则。仓库根目录有一份 `AGENTS.md`，其中有 `Commands` 和 `Git` 等协作约定。在固定版本的 `packages/coding-agent` 目录启动会话时，向上扫描会经过仓库根目录；用户级或其他祖先目录的说明是否参与，取决于启动环境。看源码里的 `contextFile.path`，才能知道每段文字来自哪个目录。[Pi 仓库的项目说明原文](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/AGENTS.md#L44-L75)
 
 ## 一份系统提示具体有哪些内容
 
@@ -55,23 +53,23 @@ time: 40 分钟
 
 @pi packages/coding-agent/src/core/system-prompt.ts#L151-L184
 
-下框调用 Pi 的提示构造函数生成文本。输入是四个默认工具、一份示例项目说明和指定的工作目录。它展示这一组输入拼出的提示，具体会话的提示随实际配置变化。
+源码里可以直接找到默认身份句的开头 `You are a coding assistant running inside pi`。再看 `visibleTools.map(...).join("\n")`：Pi 先从本次公开声明的工具里挑出有说明文字的项，把它们拼成每行一个工具的清单。如果本次只启用了 `read`，不能把其他会话默认启用的工具都照抄进这一份清单。
 
-@lab node labs/ch06/prompt.ts
+提示里的清单回答“什么时候可以用 read”；HTTP 请求的工具声明还要给出“参数怎样填”。例如 `path` 是必填字符串，`offset`、`limit` 是可选数值。第 2 章可以沿着一个真实请求核对这两种信息各自出现在哪里。
 
-注意 `read` 在这里出现两次的原因。提示里的一句话让模型知道何时用它，工具 schema 则告诉模型调用时 `path` 和 `offset` 必须怎么填。后者由模型适配器整理成供应商需要的结构。
+在第 1 章同一次实录里，可以检查这些名字是什么时候变成实际请求的。Pi 最早的 `system` 消息事件中，`content` 是空字符串，真正的内容分开放在 `sections.preamble`、`tools`、`rules`、`docs`、`cwd` 五项里，`toolsAdded` 另带工具声明。然后看 `requests[0].body.messages[0].content`：身份句已成为第一段，后面能直接读到 `<tools>`、`<rules>`、`<docs>` 和 `<cwd>`，其中一条规则写着 `Use read to examine files instead of cat or sed.`。同一次运行里，内部拆成多段的提示和网络上发出的一个长字符串都可以查到。[核对 Pi 事件和出站系统提示](https://github.com/Jialei-03/learn-pi-agent/blob/main/labs/ch01/recorded/pi-minimax-read.json)
 
 ### 换掉默认提示后，项目说明还在吗？
 
-假设工作目录是 `/demo`，加载器已经读到 `/demo/AGENTS.md` 中的一句“用 pnpm test 运行测试。”。扩展作者想把开头改成“你是代码审阅助手”。用这组输入在本地调用 Pi 1.5.0 的 `buildSystemPromptState`，可以直接检查返回的 `content` 和 `sections`。
+传给 `buildSystemPromptState` 的不同选项会落在不同的返回分支。下面是按上游源码整理的读取顺序。
 
-| 调用时额外传入的字段 | `content` 的值 | `sections` 中实际出现的键 |
+| 调用方给了什么 | 最终提示从哪里得到 | 项目说明会怎样 |
 | --- | --- | --- |
-| 无 | 空字符串 | `preamble`、`tools`、`rules`、`docs`、`project_context`、`cwd` |
-| `customPrompt: "你是代码审阅助手。"` | 空字符串 | `preamble`、`project_context`、`cwd` |
-| `forceSystemPrompt: "只报告测试结果。"` | `只报告测试结果。` | 没有 `sections` 字段 |
+| 使用默认提示 | `content` 为空，具名的 `sections` 提供身份、工具、规则等内容 | 有上下文文件时加入 `project_context` |
+| `customPrompt` | `sections.preamble` 采用自定义文字 | `if (customPrompt)` 后仍统一处理项目说明和工作目录 |
+| `forceSystemPrompt` | 提前返回，`content` 直接使用所给的字符串 | 这条路径不会再构造具名的 `sections` |
 
-读第二行时，注意源码里的右花括号。`if (customPrompt)` 只决定开头怎么写。添加 `project_context` 和 `cwd` 的语句在这组 `if/else` 之后，所以项目说明还在。`content` 为空字符串时，组装器会从 `sections` 得到最终文本。
+第二行容易读错。结束 `if/else` 的右括号只划定默认开头和自定义开头的选择，后面的 `if (contextFiles.length > 0)` 仍可以执行。第三行则在外层函数里 `return`，控制流已经离开。
 
 @pi packages/coding-agent/src/core/system-prompt.ts#L194-L209
 
@@ -95,9 +93,7 @@ Pi 在重新准备提示时拿到“当前应该有的小节”，再从对话�
 
 客户端仍然提交这次请求需要的上下文。服务商若能复用相同前缀的计算结果，就可能报告部分输入命中缓存。服务商的分块、有效期和计费规则都会影响实测数字。
 
-下面是课程仓库 `labs/ch06/recorded/live.json` 的真实用量记录，来自 2026-11-05 对 MiniMax-M3.1-Flash 的请求。第一轮包含 1199 个输入 token，其中报告命中 128；第二轮输入增至 1236，其中命中 1152。命中部分是本次输入的一部分，可以用来核对“这次发了多少”和“其中复用了多少”。
-
-@record node labs/ch06/live.ts cache | md
+回看[第 2 章的 Pi CLI 协议记录](02-model-protocol.md)。先找服务商的 `prompt_tokens`，再看其中是否报告 `prompt_tokens_details.cached_tokens`。同一个 token 可以同时属于“输入总量”和“其中命中缓存的部分”。Pi 适配器把普通输入、缓存读取和缓存写入分开计数，才能把三个栏目相加还原输入总量。新工具结果在第二次请求的后部追加，前面的系统指令和较早消息仍作为输入发给服务商。前缀相同提供了复用的可能；命中了多少，要由该次响应的用量字段说明。这次第二轮服务端报告 1109 个输入 token，其中 1009 个命中缓存，Pi 将剩余的 100 个记为普通输入。
 
 ## 没发请求时，界面怎样估算用量？
 

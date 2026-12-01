@@ -10,7 +10,7 @@ time: 45 分钟
 
 ## 一次运行里，谁决定还要不要再问模型？
 
-用户问“README 讲了什么”，模型先请求 `read`。读完一轮后，Pi 需要再发一次请求把文件内容交给模型。现在改一个条件：工具还在读，用户又输入了“只用一句话回答”。这条新要求应该进入哪一次请求？理解这件事要分清三层：
+第 1 章录到的执行先请求 `read`，再用一次请求把 README 第 13–15 行交给模型。接着读源码中的另一条分支：如果工具还在读时，用户又输入“把文件路径也列出来”，这条新要求应该进入哪一次请求？理解这件事要分清三层：
 
 | 源码名字 | 这层负责什么 |
 | --- | --- |
@@ -147,11 +147,7 @@ Pi 其实有两道关。第一道在提供商层：一个工具调用结束时�
 
 `finishRun()` 把 `isStreaming` 设为 `false`、清空尚未完成的工具调用集合，再调用先前保存的 `resolve()`。因此 `await agent.waitForIdle()` 之后可以检查本次运行留下的状态；要判断模型答复成功与否，还要读助手消息的 `stopReason` 或 `state.errorMessage`。失败处理同样会进入收尾阶段。
 
-Pi 自己用测试钉住了这个先后顺序。一个测试让 `agent_end` 监听函数停在一个由测试控制的 Promise 上：只要没有放行，`prompt()` 就保持未完成，`isStreaming` 仍为真。另一个测试把等待点放在助手的 `message_end`，单独断言此时 `waitForIdle()` 也仍未完成。这里观察的是上游测试规定的生命周期，无需模型联网才能验证。
-
-@pi packages/agent/test/agent.test.ts#L374-L397 collapse=true
-
-@pi packages/agent/test/agent.test.ts#L412-L432 collapse=true
+回到第 1 章的官方 CLI 记录，文件末尾依次是第二条助手回复的 `message_end`、`turn_end`、`agent_end`、`agent_settled`。这给出一次真实运行中外部观察到的顺序。要知道 `waitForIdle()` 的 Promise 为什么一定有人完成，还得回到 `runWithLifecycle` 的 `finally` 分支：它在主流程收尾时调用 `finishRun()`。即使中途抛出错误，JavaScript 也会执行 `finally`。上游还单独用异步监听器的回归测试固定了“监听器没返回，就得继续等”的行为。[实录中的事件](https://github.com/Jialei-03/learn-pi-agent/blob/main/labs/ch01/recorded/pi-minimax-read.json) · [运行的 finally 分支](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/agent/src/agent.ts#L517-L540) · [上游监听器回归测试](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/agent/test/agent.test.ts#L374-L432)
 
 ## 常见问题
 

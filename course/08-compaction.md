@@ -162,15 +162,19 @@ flowchart TB
 
 @pi packages/coding-agent/src/core/compaction/utils.ts#L146-L154
 
-### 一份保存下来的真实模型摘要
+### 摘要末尾的文件列表是谁补的？
 
-课程在 2026-11-05 保存了一份 MiniMax-M3.1-Flash 的摘要回复。录制器先构造三轮示例对话，交给 Pi 的 `prepareCompaction` 和 `compact`，再让真实 API 总结选中的内容。下面回放已保存的结果。录制里的“读文件、改代码、跑测试”属于示例输入；真实调用发生在**生成摘要**这一步。
-
-@record node labs/ch08/pi-replay.ts
-
-从记录里能读到三个有用的数值：保留预算为 60，历史摘要对应 4 条消息，单独总结的半轮有 7 条消息。摘要里的“继续检查 README”是模型根据较早历史写出的计划，后文的任务已经转向搜索问题。末尾的 `<modified-files>` 有不同的来源：Pi 按工具调用的名称和路径参数追踪文件，再将清单附加到摘要。它能说明记录里出现过相应操作，文件的当前内容仍需以磁盘为准。
+压缩返回的对象同时有 `summary`、`firstKeptEntryId`、`tokensBefore` 和 `details`。只看中文版的摘要正文，容易把其中每一句都当成模型写的。跟到 `compact` 返回前的四行，可以找到这份文字的两个来源。
 
 @pi packages/coding-agent/src/core/compaction/compaction.ts#L1042-L1055
+
+1. **描述之前对话的自然语言**来自摘要模型。前文看到的转写和截断决定了它当时能够读到哪些原始材料。
+2. **附在末尾的文件清单**由 Pi 从操作记录中计算。它把 `edit`、`write` 两种操作记录的路径合在一起，再把这些路径从只读集合中排除。两份输出分别排序，清单空时不附标签。
+3. **下一次从哪条消息接上**取决于 `firstKeptEntryId`。没有这个标识，源码在返回结果前就抛出错误，避免写入一份无法接回历史的摘要。
+
+@pi packages/coding-agent/src/core/compaction/utils.ts#L67-L72
+
+`new Set([...fileOps.edited, ...fileOps.written])` 相当于 Python 中两个集合取并集。它记录工具调用涉及过哪些路径。要查某个文件最终写成什么内容，应读该调用的工具结果、当前文件或 Git 差异；一个路径出现在 `<modified-files>` 中，单独能证明的是压缩器追踪到了对应的操作记录。[上游如何从工具调用提取路径](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/coding-agent/src/core/compaction/utils.ts#L32-L60)
 
 ## 下一次请求带什么
 
@@ -248,6 +252,25 @@ flowchart TB
   end
   FILE --> CTX
 :::
+
+## 实录：压缩了一次之后，模型下一次究竟看见什么？
+
+2026 年 12 月 2 日 01:58（UTC+8），在只放有 Pi v1.5.0 官方 README 的临时工作目录中，用本版官方 `RpcClient` 启动 `pi --mode rpc`。只启用 `read`，通过配置的 HTTPS 网关访问 `MiniMax-M3.1-Flash`。先让 Pi 读取 README 的第 13–15 行，再请它摘出刚才看到的英文原句。第一问实际触发两次成功的 `read`，第二问没有用工具。每次都等 Pi 发出 `agent_settled` 才进入下一步。
+
+为了在这个小会话里观察切点，配置将自动压缩关闭，把 `keepRecentTokens` 设为 80；随后主动发送 `compact` 请求。这个 80 是选择保留区间的预算。系统提示、生成的摘要和实际保留下来的消息还会占用空间，因此最终上下文可以大于 80。[上游手动压缩入口](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/coding-agent/src/core/agent-session.ts#L2849-L2873)
+
+| 去哪里看 | 这次实际拿到的数据 | 如何对上源码 |
+| --- | --- | --- |
+| RPC `compaction_start`、`compaction_end` 事件 | 两者的 `reason` 都是 `manual`，结束事件的 `aborted` 是 `false` | 压缩由这条命令发起，执行完整结束 |
+| `compact` 返回值 | `firstKeptEntryId: "ed591364"`、`tokensBefore: 2070`、`estimatedTokensAfter: 1125` | 后一个数是 Pi 对重建后上下文的估算，不能当作下一次 API 的输入账单 |
+| 会话文件中新追加的条目 | `id: "d2d1d124"`，`parentId: "82f9f9e0"`，`firstKeptEntryId: "ed591364"` | `parentId` 指向压缩前最后一条助手消息，`firstKeptEntryId` 则指向更早的第一条保留消息 |
+| 压缩后的 `get_messages` | `system → compactionSummary → assistant → user → assistant` | 压缩前共有 8 条内部消息，重建后有 5 条；后面三条是从切点开始保留的原消息 |
+
+**摘要为什么说“尚未输出最终那句中文说明”，会话里却明明已经回答过？** 沿 `firstKeptEntryId` 查 `sessionEntries`。`ed591364` 正是第一问读完文件后给出的那条助手回答。在它之前，用户的要求、助手的调用和两条工具结果已经发生；回答本身从这条起仍完整保留。摘要里有 `Turn Context (split turn)`，概括的是切点以前发生的事。继续往后读一条保留消息，就接上了已经给出的中文答案。这样也解释了为什么源码另有 `turnPrefixMessages`，以及为什么阅读一次压缩必须把摘要和保留区间连起来。
+
+最后再发一问：“根据目前的会话上下文，Pi 的 README 把它描述成什么？用中文回答一句，不再调用工具。”在这次实际发出去的 HTTP 请求中，第二条消息的 `role` 是 `user`，`content[0].text` 把磁盘上的 `entry.summary` 全文包在 `<summary>` 标签内。随后是保留的 `assistant → user → assistant`，最后才是新问题。Pi 收到的回答仍能说出“极简且可扩展”，这一轮没有新的 `read` 事件。这里可以直接核对模型拿到了哪些材料；仅凭答案本身无法判断模型用了哪一段材料。[查看脱敏会话与出站 HTTP 消息摘录](https://github.com/Jialei-03/learn-pi-agent/blob/main/labs/ch08/recorded/pi-manual-compact.json)
+
+在课程仓库根目录运行 `node labs/ch08/pi-manual-compact.mjs` 可以离线核对两个 ID、摘要全文、保留消息与续接请求。已安装课程依赖并按第 1 章配置网关和 `MINIMAX_API_KEY` 后，运行 `node labs/ch08/pi-manual-compact.mjs --record /tmp/pi-manual-compact.json` 会以新的临时会话实际调用模型；新会话的 ID、摘要和用量会重新生成。[录制与离线核对脚本](https://github.com/Jialei-03/learn-pi-agent/blob/main/labs/ch08/pi-manual-compact.mjs)
 
 ## 常见问题
 

@@ -32,8 +32,6 @@ time: 30 分钟
 
 ## 两组运行如何做到可以比较
 
-@figure assets/course/ch20-evals.png 比较同一任务的多个运行时，先把相同用例、相同重复编号放在一对里
-
 上游构建两个条件。两组都安装由同一份工作区源码构建的包。对照组 `without_docs` 移除 coding-agent 的 README、CHANGELOG、docs 和 examples，同时移除默认系统提示中指向这些资料的段落；`with_docs` 保留它们。这次评测测量的是「文档及其导航提示」的整体影响。
 
 @pi packages/evals/README.md#L84-L90
@@ -58,36 +56,24 @@ flowchart TD
 
 @pi packages/evals/README.md#L94-L105
 
-## 从一份真实记录看「两组都是满分」
+## 用官方规划函数算一遍：两个任务、两次重复会启动几次？
 
-下面是**课程仓库另行保存的一次模型对照记录**，执行器是 Mox-agent 的 `mox -p`。它比较的是两个 MiniMax 模型；上文的 Pi 上游实验比较的是有无文档。这次记录能用来读懂饱和、耗时和波动，不能拿来当作 Pi 文档效果的成绩。
+用上文固定版本的两个实际用例名 `Create a project prompt template`、`Create a user prompt template`，以及它们在 `it(...)` 中共同使用的名称 `creates, reloads, and invokes /current-time`，组成 Vitest 收集器使用的名称。将它们交给上游的 `parseDiscoveredCases`，再调用 `createTaskPlan(cases, "openai-codex/gpt-5.6-sol", 2)`。模型标识取自上游 README 的命令。这里运行的是创建计划的源码，只在内存里生成任务，不连接模型或启动容器。
 
-2026 年 11 月 5 日的记录包含 8 个任务、每种模型各 3 个有效重复，共 48 份有效观测。原始归档是 `labs/ch20/recorded/live-eval-models.json`。下表由归档重算，输入 token 是课程框架的估算值。
+| 本地返回的顺序 | 用例 | `runNumber` | 两个相邻任务的 `variant` |
+| --- | --- | --- | --- |
+| 1、2 | 项目模板 | 1 | `without_docs` → `with_docs` |
+| 3、4 | 项目模板 | 2 | `with_docs` → `without_docs` |
+| 5、6 | 用户模板 | 1 | `without_docs` → `with_docs` |
+| 7、8 | 用户模板 | 2 | `with_docs` → `without_docs` |
 
-| 归档中的模型 | 通过 | 平均模型请求数 | 平均估算输入 token | 平均耗时 |
-| --- | --- | --- | --- | --- |
-| MiniMax-M3.1-Flash | 24/24 | 8.2 | 11,720 | 48.4 秒 |
-| MiniMax-M3 | 24/24 | 6.8 | 15,970 | 38.0 秒 |
+返回数组一共有 **8 个任务**，每个用例有 **2 对**预定比较。若项目模板第 2 次重复的 `with_docs` 因基础设施故障缺了结果，用第 1 次的分数补进去就破坏了配对。实际报告会保留这个缺口，并标出哪一个用例、哪一次重复缺哪边。[官方计划函数的回归测试](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/evals/test/plan.test.ts#L25-L35)
 
-@record node labs/ch20/live.ts models
+### 能复查计划，也能真的运行评测吗？
 
-通过率上，24 个配对里找不到一对只由某个模型完成。速度和输入量却给出不同信息：M3 平均少发几次请求、较快完成，每次任务的累计估算输入量更大。在「这个项目怎样运行测试」这一个任务里，Flash 的三次请求数分别为 14、3、4。同一任务的波动，比只看一个平均数直观得多。记录里有重跑，因此 48 是最终有效结果数。
+在已按上游要求装好开发依赖的固定版本仓库，可从 `packages/evals` 运行 `npm test -- test/plan.test.ts`，只检查官方的身份解析、任务数量和交错顺序。这个测试不访问模型。[上游的测试入口](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/evals/package.json#L6-L13)
 
-### 平均耗时 48.4 秒，我会等多久？
-
-拿出归档中的一个任务 `merge-intervals`（合并区间），只看 Flash 的三次有效运行。三次都通过同一套隐藏测试，耗时却相差五倍多。原始记录里的 `ms` 以毫秒计，下表换算到秒并保留一位小数。
-
-| 重复编号 | 通过隐藏测试 | 模型请求数 | 工具调用数 | 耗时 |
-| --- | --- | --- | --- | --- |
-| 1 | 是 | 7 | 8 | 28.2 秒 |
-| 2 | 是 | 18 | 21 | 157.7 秒 |
-| 3 | 是 | 6 | 7 | 40.2 秒 |
-
-@code labs/ch20/recorded/live-eval-models.json#L346-L356
-
-三个耗时从小到大是 28.2、40.2、157.7 秒。中间那个约为 **40.2 秒**，三个数的算术平均约为 **75.4 秒**。上表之前的 48.4 秒还混合了另外七道题，回答的是整批任务的平均等待时间。读一项评测时先确认分母，再看同一道题的每次运行，可以避免把三个答案混为一谈。
-
-第 2 次的 18 次模型请求和 21 次工具调用解释了为什么值得检查它的轨迹。这个归档只给了该次的汇总数据，无法据此判断额外调用是因为返工、读取更多文件，还是其他原因。要判断某一步究竟花了多久，还得看该次的时间记录。
+真的比较模板任务时，要准备 Docker、可用的 provider 凭证及其模型，在上游仓库根目录运行 `npm run eval:docs -w packages/evals -- evals/prompt-templates.docs.eval.ts --provider <提供商> --model <模型> --runs-per-variant 2`。正式运行会构建隔离镜像、校验两边发现相同的用例，并为每一项启动容器。上表只验证计划阶段，未产生模型通过率、费用或耗时。[官方运行说明与前置条件](https://github.com/earendil-works/pi/blob/f9a26365568127461c47a07a37dcb42c140a3ac5/packages/evals/README.md#run-documentation-comparisons)
 
 ## 看到一次失败，去哪里找原始证据
 
@@ -99,8 +85,8 @@ Pi 的评测输出目录有三类值得区分的文件。`expected-runs.json` �
 
 ## 常见问题
 
-::: interview 两个模型都拿到满分，还能比较什么？
-这批任务未拉开成功率。仍可比较定义一致的耗时、工具调用数、输入量和任务间波动。若要回答更复杂任务上的成功率问题，需要能区分两组表现的新样本。
+::: interview 如果有文档和无文档的运行都满分，还能比较什么？
+在这批任务中，成功率暂时没有区分两种条件。仍可比较定义一致的耗时、工具调用数、输入量和任务间波动。若要回答更复杂任务上的成功率问题，需要能区分两组表现的新样本。
 :::
 
 ::: interview 工具报错一次，整个评测一定失败吗？

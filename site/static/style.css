@@ -1,5 +1,5 @@
 /* Learn Pi Agent —— 视觉系统
-   原则：白底、中性灰、只有一种强调色（Mox 橙）。
+   原则：白底、中性灰、只有一种强调色（橙色）。
    少用边框和底色块，用留白分组；同一类信息只有一种样式。 */
 
 :root {
@@ -23,9 +23,6 @@
   --sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
   --topbar: 56px;
-  /* Mox 图标沿用的别名 */
-  --paper: var(--bg);
-  --signal: var(--accent);
   color-scheme: light;
 }
 [data-theme="dark"] {
@@ -66,7 +63,6 @@ code, kbd, pre { font-family: var(--mono); }
 }
 .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; }
 .brand-name { font-weight: 650; font-size: 15px; letter-spacing: -.01em; }
-.mox-mark { color: var(--ink); flex: none; }
 .topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 4px; }
 .top-link { color: var(--muted); font-size: 14px; padding: 6px 10px; border-radius: 8px; text-decoration: none; }
 .top-link:hover { color: var(--ink); }
@@ -340,9 +336,12 @@ figure:hover .copy, .copy:focus-visible, .copy.done { opacity: 1; }
 .btn:hover { opacity: .85; }
 .btn-link { font-size: 15px; color: var(--ink-2); text-decoration: none; }
 .btn-link:hover { color: var(--accent-ink); }
-.hero-art { margin: 0; }
-.hero-art img { display: block; width: 100%; height: auto; }
-[data-theme="dark"] .hero-art img { background: #fff; border-radius: 14px; padding: 8px; filter: brightness(.92); }
+.hero-run { margin: 0; padding: clamp(18px, 3vw, 28px); border: 1px solid var(--line-2); border-radius: var(--radius); background: var(--bg-soft); min-width: 0; }
+.hero-run figcaption { font-weight: 650; color: var(--ink); }
+.hero-run dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 16px; margin: 18px 0; font-size: 14px; }
+.hero-run dt { color: var(--muted); }
+.hero-run dd { margin: 0; overflow-wrap: anywhere; }
+.hero-run a { color: var(--accent-ink); font-size: 14px; }
 
 .pillars { display: grid; grid-template-columns: repeat(4, 1fr); gap: 32px; margin-top: 96px; padding-top: 32px; border-top: 1px solid var(--line); }
 .pillar-num { font: 600 12px var(--mono); color: var(--accent); }

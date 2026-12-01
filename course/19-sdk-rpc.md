@@ -48,28 +48,20 @@ SDK 先解析工作目录、模型运行时、设置和会话管理器；若调�
 
 @pi packages/coding-agent/docs/rpc.md#L102-L129 lang=python
 
-### 一条命令写错，同一个 Python 进程还能继续问吗？
+### 关掉原来的 Pi 进程，RPC 还能查到工具输出吗？
 
-下面的 Python 代码展示了实际查询的过程。它先把命令名少写一个 `s`，收到错误回执后，再通过**同一个 Pi 子进程**发出正确命令。两次都只读取本地会话状态。命令行中的 `pi` 是已安装的 Pi 可执行文件。
+第 7 章的实录用另一个 Pi 进程从磁盘恢复会话。第一进程与 MiniMax 完成了一次真正的文件读取并退出，第二进程以 `--mode rpc --session <原会话文件>` 打开同一 JSONL。直接向标准输入依次写入两行 JSON：`{"id":"state-1","type":"get_state"}`、`{"id":"messages-1","type":"get_messages"}`。这两条命令分别读取本地状态和消息，恢复过程没有追加模型请求。
 
-```python
-import json
-import subprocess
+| 实录中的响应 ID | 核对的返回字段 | 可以判断什么 |
+| --- | --- | --- |
+| `state-1` | `messageCount: 5`、`isStreaming: false`、`pendingMessageCount: 0` | 已载入 5 条消息，当前没有正在生成的回复或排队消息 |
+| `messages-1` | 第 3 条消息（助手）的 `toolCall.id` 与第 4 条消息（工具结果）的 `toolCallId` 均为 `call_01a232bc209874ed93ffbbbd` | 新进程能从历史读回当时的调用关系和工具返回的文本 |
 
-command = ["pi", "--mode", "rpc", "--offline", "--no-session", "--no-extensions"]
-with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                      text=True, encoding="utf-8") as pi:
-    for request_id, name in [("r1", "get_message"), ("r2", "get_messages")]:
-        pi.stdin.write(json.dumps({"type": name, "id": request_id}) + "\n")
-        pi.stdin.flush()
-        for line in pi.stdout:
-            packet = json.loads(line)
-            if packet.get("type") == "response" and packet.get("id") == request_id:
-                print(packet)
-                break
-    pi.stdin.close()
-    pi.stdout.read()  # 等 Pi 写完退出时的事件并关闭管道
-```
+因此 UI 想恢复「上次读到了什么」时可以先发送 `get_messages`，想恢复「现在该不该显示正在输入」时发送 `get_state`。这两个 RPC 请求自己的 ID 由客户端分配，和历史工具调用里的 ID 属于两个不同的请求序列。[同一实录的会话文件与读回结果](07-sessions.md)
+
+### 一条命令写错，同一个 Pi 进程还能继续响应吗？
+
+在空的临时工作目录打开终端，启动 `pi --mode rpc --offline --no-session --no-extensions`，依次向标准输入提交两行 JSON：`{"id":"r1","type":"get_message"}` 和 `{"id":"r2","type":"get_messages"}`。第一行的命令名少了一个 s，第二行是正确命令。每条 JSON 后按一次回车，让 Pi 知道这一条请求已经完整。
 
 在空的临时工作目录用 Pi 1.5.0 执行时，收到下面两条回执。这里按 JSON 格式展示完整字段。
 
@@ -78,7 +70,7 @@ with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
 {"id":"r2","type":"response","command":"get_messages","success":true,"data":{"messages":[]}}
 ```
 
-第一条的 `success: false` 表示 Pi 能解析这行 JSON，但找不到这个命令。第二条的空数组来自刚启动的会话。Python 的 `break` 只跳出读取这一条回执的内层循环，外层循环接着发下一条。两次返回的 `id` 都由 Python 选定，和模型调用工具时的 ID 来自不同的接口。
+第一条的 `success: false` 表示 Pi 能解析这行 JSON，但找不到这个命令。第二条的空数组来自刚启动的会话。在同一进程内，未知命令只导致这条命令返回错误，Pi 仍可处理下一条输入。两次响应里的 `id` 都回传了输入中的编号，和模型请求工具时返回的调用 ID 分属不同的接口。
 
 @pi packages/coding-agent/src/modes/rpc/rpc-mode.ts#L711-L717 hl=714-715
 
