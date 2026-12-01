@@ -5,7 +5,7 @@ export function renderLineGuide(notes, start, escapeHtml) {
     if (!text) return '';
     const n = start + i;
     const current = i === first;
-    return `<li data-line="${n}"${current ? ' class="is-current"' : ''}><button type="button" class="guide-number" data-line="${n}" tabindex="${current ? '0' : '-1'}" aria-label="定位代码第 ${n} 行">L${n}</button><span class="line-note" data-range="${n}">${escapeHtml(text)}</span></li>`;
+    return `<li data-line="${n}"${current ? ' class="is-current"' : ''}><button type="button" class="guide-number" data-line="${n}" tabindex="${current ? '0' : '-1'}" title="定位代码第 ${n} 行"><span class="guide-label">L${n}</span><span class="line-note" data-range="${n}">${escapeHtml(text)}</span></button></li>`;
   });
   return `<section class="line-guide" aria-label="逐行中文注释"><ol class="guide-lines">${items.join('')}</ol></section>`;
 }
