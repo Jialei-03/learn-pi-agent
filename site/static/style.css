@@ -72,7 +72,7 @@ code, kbd, pre { font-family: var(--mono); }
 .top-link:hover { color: var(--ink); }
 .icon-btn { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
 .icon-btn:hover { color: var(--ink); background: var(--bg-soft); }
-.nav-toggle { display: none; }
+.nav-toggle, .toc-toggle { flex: none; }
 .theme-toggle .moon { display: none; }
 [data-theme="dark"] .theme-toggle .sun { display: none; }
 [data-theme="dark"] .theme-toggle .moon { display: block; }
@@ -181,7 +181,7 @@ figure:hover .copy, .copy:focus-visible, .copy.done { opacity: 1; }
 .shiki code { display: block; min-width: max-content; }
 .shiki .line { display: inline-block; width: 100%; padding-right: 20px; }
 .src:not(.plain) .shiki .line::before { counter-increment: line; content: counter(line); display: inline-block; width: 3.4em; padding-right: 1.2em; text-align: right; color: var(--faint); opacity: .6; user-select: none; }
-.src.plain .shiki .line { padding-left: 18px; }
+.src.plain:not(.annotated-box) .shiki .line { padding-left: 18px; }
 .shiki .line.hl { background: color-mix(in srgb, var(--accent) 9%, transparent); box-shadow: inset 2px 0 0 var(--accent); }
 .shiki span { color: var(--shiki-light); }
 [data-theme="dark"] .shiki span { color: var(--shiki-dark); }
@@ -382,23 +382,41 @@ figure:hover .copy, .copy:focus-visible, .copy.done { opacity: 1; }
 .source-table td:nth-child(2) a { margin-right: 8px; font: 12.5px var(--mono); }
 
 /* ── 响应式 ─────────────────────────────────────── */
-@media (max-width: 1240px) {
-  .shell.has-toc { grid-template-columns: 250px minmax(0, 1fr); }
-  .toc { display: none; }
-}
 @media (min-width: 961px) {
-  body.wide .shell { grid-template-columns: minmax(0, 1fr); max-width: none; }
-  body.wide .sidebar, body.wide .nav-toggle { display: none; }
+  .shell, .shell.has-toc {
+    --left-width: clamp(210px, 18.1vw, 260px);
+    --right-width: 0px;
+    grid-template-columns: var(--left-width) minmax(0, 1fr) var(--right-width);
+  }
+  .shell > .sidebar { grid-column: 1; }
+  .shell > main { grid-column: 2; }
+  .shell > .toc { grid-column: 3; }
+  .shell .chapter { max-width: none; }
+  body.wide .shell { max-width: none; }
+  html:not([data-course-panel]) body.wide .shell,
+  html[data-course-panel="closed"] .shell { --left-width: 0px; }
+  html[data-page-panel="open"] .shell.has-toc { --right-width: clamp(175px, 15.3vw, 220px); }
 }
+@media (min-width: 1241px) {
+  html:not([data-page-panel]) .shell.has-toc { --right-width: 220px; }
+}
+.sidebar[hidden], .toc[hidden], .scrim[hidden] { display: none; }
 @media (max-width: 960px) {
-  .nav-toggle { display: inline-grid; }
   .top-link { display: none; }
   .search-btn { min-width: 0; width: 34px; padding: 0; justify-content: center; margin-right: 0; background: transparent; border: 0; }
   .search-btn span, .search-btn kbd { display: none; }
   .shell, .shell.has-toc { grid-template-columns: minmax(0, 1fr); }
-  .sidebar { position: fixed; top: var(--topbar); left: 0; bottom: 0; z-index: 40; height: auto; width: min(300px, 84vw); background: var(--bg); border-right: 1px solid var(--line); transform: translateX(-102%); transition: transform .2s ease; }
-  body.nav-open .sidebar { transform: none; }
-  .scrim { position: fixed; inset: var(--topbar) 0 0 0; z-index: 35; background: rgba(0, 0, 0, .25); }
+  .sidebar, .toc {
+    position: fixed; top: var(--topbar); bottom: 0; z-index: 40;
+    width: min(300px, 84vw); height: auto; background: var(--bg);
+    overflow-y: auto; overscroll-behavior: contain;
+  }
+  .sidebar { left: 0; border-right: 1px solid var(--line); }
+  .toc { right: 0; border-left: 1px solid var(--line); }
+  .toc .toc-inner { padding: 22px 18px 40px; }
+  .scrim { position: fixed; inset: var(--topbar) 0 0; z-index: 35; background: rgb(0 0 0 / 25%); }
+  body:not(.drawer-open) .shell > :is(.sidebar, .toc) { display: none; }
+  body.drawer-open { overflow: hidden; }
   .chapter { padding: 36px 22px 72px; }
   .home { padding: 40px 22px 80px; }
   .hero { grid-template-columns: 1fr; gap: 32px; }
@@ -423,6 +441,12 @@ figure:hover .copy, .copy:focus-visible, .copy.done { opacity: 1; }
   .tp-steps { display: flex; align-items: center; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); max-height: none; }
   .tp-steps li { flex: none; }
   .tp-step-label { white-space: nowrap; }
+}
+@media (max-width: 420px) {
+  .topbar .topbar-title { display: none; }
+  .topbar .brand { gap: 5px; }
+  .topbar .topbar-actions { gap: 1px; }
+  .topbar .icon-btn, .topbar .search-btn { width: 30px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
@@ -561,16 +585,8 @@ figure.stepper-figure .stepper { margin: 0; }
 
 .stepper-stage { cursor: zoom-in; }
 
-/* 源码与逐行释义。依据代码框自身的宽度排版，窄屏和嵌套的回放框共用规则。 */
-.annotated-box {
-  container-type: inline-size;
-  --line-number-width: 0px;
-  --code-inset: 14px;
-}
-.src.annotated-box:not(.plain) {
-  --line-number-width: 3.6em;
-  --code-inset: 0px;
-}
+/* 源码行保留原始宽度；中文释义在代码框下方独立滚动。 */
+.annotated-box { container-type: inline-size; }
 .annotated-box .note-toggle {
   flex: none;
   padding: 4px 9px;
@@ -611,91 +627,113 @@ figure.stepper-figure .stepper { margin: 0; }
   font: 13px/1.65 var(--sans);
   overflow-wrap: anywhere;
 }
-/* 只控制本框直属的 pre（录制混排时中间有一个 recorded-mixed）。
-   Markdown 实验结果里可以再嵌套 figure，每个开关只拥有本层的源码和释义。 */
-.annotated-box.notes-hidden > .command-note,
-:is(.annotated-box.notes-hidden, .annotated-box.notes-hidden > .recorded-mixed) > pre .line-note {
-  display: none;
-}
-:is(.annotated-box:not(.notes-hidden), .annotated-box:not(.notes-hidden) > .recorded-mixed) > :is(pre.shiki, pre.annotated-lines) {
-  padding-inline: 0;
-  white-space: normal;
+/* 实验结果可内嵌独立源码框，每个开关只影响同一层的释义。 */
+.annotated-box.notes-hidden > :is(.command-note, .line-guide),
+.annotated-box.notes-hidden > .recorded-mixed > .line-guide { display: none; }
 
-  & > code {
-    display: block;
-    min-width: 0;
-    white-space: normal;
-  }
-  & .line {
-    display: grid;
-    grid-template-columns: var(--line-number-width) minmax(0, 1.3fr) minmax(0, 1fr);
-    align-items: baseline;
-    min-height: 1.7em;
-    width: 100%;
-    padding: 0 0 0 var(--code-inset);
-  }
-  & .line-code {
-    grid-column: 2;
-    grid-row: 1;
-    min-width: 0;
-    padding-right: 12px;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    tab-size: 2;
-  }
-  & .line-code:empty { min-height: 1lh; }
-  & .line-note {
-    grid-column: 3;
-    min-width: 0;
-    padding: 2px 14px 3px 12px;
-    border-left: 2px solid color-mix(in srgb, var(--accent) 33%, var(--line));
-    color: var(--ink-2);
-    font: 13px/1.62 var(--sans);
-    text-align: start;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-  @container (max-width: 610px) {
-    & .line { grid-template-columns: var(--line-number-width) minmax(0, 1fr); }
-    & .line-note {
-      grid-column: 2;
-      grid-row: 2;
-      margin: 2px 12px 8px 0;
-      padding: 2px 0 2px 9px;
-    }
-  }
+.annotated-box :is(pre.shiki, pre.annotated-lines) {
+  padding: 10px 0 12px;
+  max-height: min(34rem, 64vh);
+  overflow: auto;
+  white-space: pre;
+  tab-size: 2;
+  --gutter-bg: var(--code-bg);
 }
-.src.annotated-box:not(.plain):not(.notes-hidden) > .shiki .line::before {
-  grid-column: 1;
-  grid-row: 1;
+.annotated-box pre.lab-out { --gutter-bg: var(--bg); }
+.annotated-box :is(pre.shiki, pre.annotated-lines) > code {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  font: inherit;
+  white-space: normal;
+}
+.annotated-box :is(pre.shiki, pre.annotated-lines) .line {
+  display: block;
+  width: auto;
+  min-height: 1lh;
+  padding: 0 16px 0 0;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+  scroll-margin-block: 6px;
+}
+.annotated-box .line-code {
+  display: inline;
+  font: inherit;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.src.annotated-box:not(.plain) .shiki .line[data-line]::before,
+.annotated-box :is(pre.shiki, pre.annotated-lines) .line[data-line]::before {
+  content: attr(data-line);
+  position: sticky;
+  left: 0;
+  display: inline-block;
   box-sizing: border-box;
-  width: 100%;
-  padding-right: .8em;
+  width: 4.1em;
+  padding-right: .85em;
+  background: var(--gutter-bg, var(--code-bg));
   color: var(--muted);
-  font-size: .86em;
+  font: 400 11.5px/1 var(--mono);
   font-variant-numeric: tabular-nums;
+  text-align: right;
   opacity: 1;
-}
-.annotated-box .line-note[data-range]::before {
-  content: "L" attr(data-range);
-  margin-right: .55em;
-  color: var(--accent-ink);
-  font: 500 10.5px/1.4 var(--mono);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
   user-select: none;
 }
-:is(.annotated-box.notes-hidden, .annotated-box.notes-hidden > .recorded-mixed) > pre.annotated-lines {
-  & > code {
-    display: block;
-    min-width: max-content;
-    white-space: normal;
-  }
-  & .line {
-    display: block;
-    min-height: 1.7em;
-    white-space: pre;
-  }
+.annotated-box .line.is-current {
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 var(--accent);
+}
+.annotated-box .line.is-current[data-line]::before { --gutter-bg: var(--accent-soft); }
+.src.annotated-box.collapsible.collapsed > pre.shiki {
+  max-height: min(19rem, 48vh);
+  overflow-y: auto;
+}
+.src.annotated-box.collapsible.collapsed::after { display: none; }
+
+.line-guide {
+  max-height: 8.75rem;
+  overflow: auto;
+  border-top: 1px solid var(--line-2);
+  background: var(--bg);
+  color: var(--ink-2);
+  font: 13.5px/1.58 var(--sans);
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+}
+.line-guide .guide-lines {
+  display: block;
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+}
+.line-guide .guide-lines > li {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  margin: 0;
+  padding: 2px 14px 2px 6px;
+}
+.line-guide .guide-number {
+  min-width: 4.2em;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: 4px;
+  color: var(--accent-ink);
+  background: transparent;
+  font: 500 11.5px/1.35 var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: right;
+  cursor: pointer;
+}
+.line-guide .guide-number:hover,
+.line-guide .guide-number:focus-visible { background: var(--accent-soft); }
+.line-guide .line-note { min-width: 0; padding-left: 6px; white-space: normal; overflow-wrap: anywhere; }
+.line-guide .guide-lines > li.is-current {
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 var(--accent);
 }
 @container (max-width: 440px) {
   .annotated-box > figcaption { flex-wrap: wrap; gap: 5px 8px; }
@@ -710,6 +748,7 @@ figure.stepper-figure .stepper { margin: 0; }
 @media print {
   .annotated-box .note-toggle { display: none; }
   .src.annotated-box.collapsible.collapsed pre.shiki,
-  .annotated-box pre.annotated-lines { max-height: none; overflow: visible; }
+  .annotated-box :is(pre.shiki, pre.annotated-lines),
+  .annotated-box .line-guide { max-height: none !important; overflow: visible; }
   .src.annotated-box.collapsible.collapsed::after { display: none; }
 }

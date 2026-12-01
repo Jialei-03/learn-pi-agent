@@ -1,5 +1,6 @@
 // 网站交互：主题、目录、复制、搜索、消息回放。无依赖。
 import { wireBoxHtml } from './wire-notes.js';
+import './sidebar-controls.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -53,20 +54,67 @@ $('.theme-toggle')?.addEventListener('click', () => {
   localStorage.setItem('theme', next);
 });
 
-// ── 移动端目录抽屉 ─────────────────────────────
-const scrim = $('.scrim');
-const setNav = open => { document.body.classList.toggle('nav-open', open); if (scrim) scrim.hidden = !open; };
-$('.nav-toggle')?.addEventListener('click', () => setNav(!document.body.classList.contains('nav-open')));
-scrim?.addEventListener('click', () => setNav(false));
-{
-  // 只滚动侧栏本身，让当前章节居中；不要用 scrollIntoView，它会连带滚动整个页面
-  const sidebar = $('.sidebar');
-  const current = $('.sidebar li.current');
-  if (sidebar && current) sidebar.scrollTop = current.offsetTop - sidebar.clientHeight / 2;
+// 点击或用方向键在源码和本段注释之间定位，只滚动代码框内部。
+function revealWithin(container, row) {
+  const box = container.getBoundingClientRect();
+  const item = row.getBoundingClientRect();
+  const top = box.top + container.clientTop;
+  const bottom = top + container.clientHeight;
+  if (item.top < top || item.height > container.clientHeight) container.scrollTop += item.top - top;
+  else if (item.bottom > bottom) container.scrollTop += item.bottom - bottom;
 }
+
+function selectCodeLine(origin, key) {
+  const fromGuide = origin.classList.contains('guide-number');
+  const pre = fromGuide ? origin.closest('.line-guide').previousElementSibling : origin.closest('pre');
+  const guide = pre?.nextElementSibling;
+  if (!guide?.classList.contains('line-guide')) return;
+
+  let entry = guide.querySelector(`li[data-line="${origin.dataset.line}"]`);
+  if (key === 'ArrowDown') entry = entry?.nextElementSibling ?? entry;
+  if (key === 'ArrowUp') entry = entry?.previousElementSibling ?? entry;
+  if (key === 'Home') entry = guide.querySelector('li:first-child');
+  if (key === 'End') entry = guide.querySelector('li:last-child');
+  if (!entry) return;
+  const row = pre.querySelector(`.line[data-line="${entry.dataset.line}"]`);
+  if (!row) return;
+
+  const box = pre.closest('.annotated-box');
+  if (box.classList.contains('notes-hidden')) {
+    box.classList.remove('notes-hidden');
+    box.querySelector(':scope > figcaption > .note-toggle')?.setAttribute('aria-pressed', 'true');
+  }
+  const previousRow = pre.querySelector('.is-current');
+  const previousEntry = guide.querySelector('.is-current');
+  previousRow?.classList.remove('is-current');
+  if (previousRow) previousRow.tabIndex = -1;
+  previousEntry?.classList.remove('is-current');
+  if (previousEntry) previousEntry.querySelector('.guide-number').tabIndex = -1;
+  row.classList.add('is-current');
+  row.tabIndex = 0;
+  entry.classList.add('is-current');
+  const number = entry.querySelector('.guide-number');
+  number.tabIndex = 0;
+  if (key) (fromGuide ? number : row).focus({ preventScroll: true });
+  revealWithin(pre, row);
+  revealWithin(guide, entry);
+}
+
+document.addEventListener('keydown', event => {
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  const origin = event.target.closest('.line[role="button"], .guide-number');
+  if (!origin || !['Enter', ' ', 'ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  selectCodeLine(origin, event.key);
+});
 
 // ── 复制与展开 ─────────────────────────────────
 document.addEventListener('click', async event => {
+  const origin = event.target.closest('.line[role="button"], .guide-number');
+  if (origin) {
+    if (window.getSelection()?.isCollapsed !== false) selectCodeLine(origin);
+    return;
+  }
   const toggle = event.target.closest('.note-toggle');
   if (toggle) {
     const box = toggle.closest('.annotated-box');

@@ -1,3 +1,5 @@
+import { plainCodeRows, renderLineGuide } from './line-guide.js';
+
 // 第 1 章回放展示从真实会话整理出的 Chat Completions 请求字段。
 // 调用编号来自响应，下一次请求的历史里同时包含原调用与本地工具结果。
 const roles = {
@@ -90,13 +92,9 @@ export function wireBoxHtml(wire, escapeHtml) {
   }
   // 原文完全由 JSON.stringify 生成；按相同的对象键 / 数组下标顺序为每行配解释。
   const source = JSON.stringify(wire, null, 2).split('\n');
-  const rows = [];
+  const notes = [];
   function visit(value, path) {
-    const add = closing => {
-      const raw = source[rows.length];
-      const note = noteFor(path, value, wire, callsById, closing);
-      rows.push(`<span class="line"><span class="line-code">${escapeHtml(raw)}</span><span class="line-note">${escapeHtml(note)}</span></span>`);
-    };
+    const add = closing => notes.push(noteFor(path, value, wire, callsById, closing));
     add(false);
     if (!value || typeof value !== 'object') return;
     const entries = Array.isArray(value) ? [...value.entries()] : Object.entries(value);
@@ -105,5 +103,7 @@ export function wireBoxHtml(wire, escapeHtml) {
     add(true);
   }
   visit(wire, []);
-  return `<figure class="src annotated-box"><figcaption><span class="src-lang">JSON</span><button class="note-toggle" type="button" aria-pressed="true">逐行注释</button><button class="copy" type="button" aria-label="复制原始 JSON">复制</button></figcaption><pre class="shiki annotated-lines"><code>${rows.join('\n')}</code></pre></figure>`;
+  const body = plainCodeRows(source, notes, 1, escapeHtml);
+  const guide = renderLineGuide(notes, 1, escapeHtml);
+  return `<figure class="src annotated-box"><figcaption><span class="src-lang">JSON</span><button class="note-toggle" type="button" aria-pressed="true">逐行注释</button><button class="copy" type="button" aria-label="复制原始 JSON">复制</button></figcaption><pre class="shiki annotated-lines"><code>${body}</code></pre>${guide}</figure>`;
 }

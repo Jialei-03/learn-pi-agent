@@ -24,6 +24,7 @@ import { PI, chapters, parts } from '../course/syllabus.ts';
 import { layout, homePage, interviewPage, mapPage, moxMark, setSections, sourceIndexPage, type PageMeta } from './templates.ts';
 import { numberChapter, parseSteps, renderSteps, renderTabs } from './book.mjs';
 
+import { renderLineGuide, plainCodeRows } from './static/line-guide.js';
 import { sourceNotes } from './source-notes.ts';
 import { fenceNotes, labCommandNote, labOutputNotes } from './output-notes.ts';
 import { courseMap } from '../scripts/course-map.mjs';
@@ -55,7 +56,8 @@ const noteButton = '<button class="note-toggle" type="button" aria-pressed="true
 
 function highlight(code: string, lang: string, options: { start?: number; hl?: Set<number>; notes?: string[] } = {}) {
   const language = highlighter.getLoadedLanguages().includes(lang) ? lang : 'text';
-  return highlighter.codeToHtml(code, {
+  const first = options.notes?.findIndex(Boolean);
+  const html = highlighter.codeToHtml(code, {
     lang: language,
     themes: { light: 'github-light', dark: 'github-dark-dimmed' },
     defaultColor: false,
@@ -67,14 +69,17 @@ function highlight(code: string, lang: string, options: { start?: number; hl?: S
         if (!options.notes) return;
         node.properties['data-line'] = n;
         node.children = [{ type: 'element', tagName: 'span', properties: { className: ['line-code'] }, children: node.children }];
-        const note = options.notes[line - 1];
-        if (note) {
-          node.children.push({ type: 'element', tagName: 'span', properties: { className: ['line-note'], 'data-range': n },
-            children: [{ type: 'text', value: note }] });
+        if (options.notes[line - 1]) {
+          const current = line - 1 === first;
+          if (current) this.addClassToHast(node, 'is-current');
+          node.properties.role = 'button';
+          node.properties.tabIndex = current ? 0 : -1;
+          node.properties.title = `查看第 ${n} 行注释`;
         }
       },
     }],
   });
+  return options.notes ? html + renderLineGuide(options.notes, options.start ?? 1, esc) : html;
 }
 
 const langOf = (path: string) => ({ ts: 'ts', tsx: 'ts', js: 'js', mjs: 'js', json: 'json', md: 'markdown', sh: 'bash', yaml: 'yaml', jsonl: 'jsonl' })[path.split('.').pop() ?? ''] ?? 'text';
@@ -193,11 +198,8 @@ function renderMixedOutput(output: string, notesFor: (text: string) => string[])
     const code = text.join('\n').replace(/^\n+|\n+$/g, '');
     if (code.trim()) {
       const notes = notesFor(code);
-      const rows = code.split('\n').map((line, i) => {
-        const note = notes[i];
-        return `<span class="line" data-line="${i + 1}"><span class="line-code">${esc(line)}</span>${note ? `<span class="line-note" data-range="${i + 1}">${esc(note)}</span>` : ''}</span>`;
-      });
-      parts.push(`<pre class="lab-out annotated-lines"><code>${rows.join('\n')}</code></pre>`);
+      const rows = plainCodeRows(code.split('\n'), notes, 1, esc);
+      parts.push(`<pre class="lab-out annotated-lines"><code>${rows}</code></pre>` + renderLineGuide(notes, 1, esc));
     }
     text = [];
   };

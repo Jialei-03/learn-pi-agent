@@ -80,7 +80,7 @@ export function numberChapter(html, n, headings) {
 /** 右侧“目录”。 */
 export function bookToc(headings) {
   if (!headings.length) return "";
-  return `<aside class="toc" aria-label="本页目录"><div class="toc-inner"><div class="toc-title">目录</div><ol>${headings
+  return `<aside id="page-sidebar" class="toc" aria-label="本页目录"><div class="toc-inner"><div class="toc-title">目录</div><ol>${headings
     .map((h) => `<li class="lvl-${h.level}"><a href="#${h.id}"><span class="toc-num">${h.num ?? ""}</span><span>${esc(h.text)}</span></a></li>`)
     .join("")}</ol></div></aside>`;
 }
@@ -104,7 +104,7 @@ ${subs.length ? `<ul class="nav-sections">${subs.map((h) => `<li><a href="${href
 </li>`;
     })
     .join("")}</ul></div>`).join("");
-  return `<nav class="sidebar" aria-label="课程目录"><div class="sidebar-inner">${groups}${footer}</div></nav>`;
+  return `<nav id="course-sidebar" class="sidebar" aria-label="课程目录"><div class="sidebar-inner">${groups}${footer}</div></nav>`;
 }
 
 // ───────── 分步动画图 ─────────
