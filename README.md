@@ -37,4 +37,6 @@ npm run serve
 
 打开[本地首页](http://127.0.0.1:4321/)。若已有 Pi 源码，可用 `PI_SRC` 指向自己的检出目录。`npm run check` 检查正文引用并运行页面使用的本地脚本。`npm run build` 同时生成课程网页、全文检索、常见问题、源码索引和可下载的源码导图。
 
+代码框默认并排显示原文和逐行中文注释，窄屏上注释移到对应行下方。“逐行注释”可以切换阅读模式，“复制”会取出原文。维护源码注释时，在 [course/annotations/](course/annotations/) 中按源文件和行号定位，每条依次保存行号、原文和解释，用制表符分隔。构建会对照实际引用的源码检查每个非空行。
+
 课程目录在 [course/syllabus.ts](course/syllabus.ts)，网页生成器在 [site/build.ts](site/build.ts)。课程及 Pi 源码摘录采用 MIT 许可。

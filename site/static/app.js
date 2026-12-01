@@ -1,4 +1,6 @@
 // 网站交互：主题、目录、复制、搜索、消息回放。无依赖。
+import { wireBoxHtml } from './wire-notes.js';
+
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const base = new URL('.', import.meta.url).href.replace(/static\/$/, '');
@@ -65,13 +67,22 @@ scrim?.addEventListener('click', () => setNav(false));
 
 // ── 复制与展开 ─────────────────────────────────
 document.addEventListener('click', async event => {
+  const toggle = event.target.closest('.note-toggle');
+  if (toggle) {
+    const box = toggle.closest('.annotated-box');
+    const hidden = box.classList.toggle('notes-hidden');
+    toggle.setAttribute('aria-pressed', String(!hidden));
+    return;
+  }
   const copy = event.target.closest('.copy');
   if (copy) {
     const figure = copy.closest('figure');
-    const text = copy.dataset.copy ?? $$('.line', figure).map(l => l.textContent).join('\n');
+    const text = copy.dataset.copy ?? $$('.line-code', figure).map(l => l.textContent).join('\n');
+    const label = copy.getAttribute('data-copy-label') ?? copy.textContent;
+    copy.setAttribute('data-copy-label', label);
     try { await navigator.clipboard.writeText(text); copy.textContent = '已复制'; copy.classList.add('done'); }
     catch { copy.textContent = '复制失败'; }
-    setTimeout(() => { copy.textContent = copy.dataset.copy ? '复制命令' : '复制'; copy.classList.remove('done'); }, 1400);
+    setTimeout(() => { copy.textContent = label; copy.classList.remove('done'); }, 1400);
   }
   const expand = event.target.closest('.expand');
   if (expand) expand.closest('.src').classList.remove('collapsed');
@@ -175,7 +186,7 @@ for (const el of $$('.trace-player')) {
     stage.innerHTML = `<div class="tp-explain">${step.explain}</div>
       ${step.kind === 'request' ? `<div class="tp-meter">本次请求发送 ${step.messages.length} 条消息</div>` : ''}
       <div class="tp-msgs">${step.messages.map((m, j) => msgHtml(m, fresh.has(j))).join('')}</div>
-      ${step.wire ? `<details class="tp-wire"><summary>${escapeHtml(step.wireTitle ?? `查看消息数据（${step.wireLabel ?? 'JSON'}）`)}</summary><pre>${escapeHtml(JSON.stringify(step.wire, null, 2))}</pre></details>` : ''}`;
+      ${step.wire ? `<details class="tp-wire"><summary>${escapeHtml(step.wireTitle ?? `查看消息数据（${step.wireLabel ?? 'JSON'}）`)}</summary>${wireBoxHtml(step.wire, escapeHtml)}</details>` : ''}`;
     $$('.tp-steps li', el).forEach((li, j) => { li.classList.toggle('active', j === at); li.classList.toggle('done', j < at); });
     $('[data-act="prev"]', el).disabled = at === 0;
     $('[data-act="next"]', el).disabled = at === data.steps.length - 1;

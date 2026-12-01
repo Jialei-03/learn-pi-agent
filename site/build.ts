@@ -24,6 +24,8 @@ import { PI, chapters, parts } from '../course/syllabus.ts';
 import { layout, homePage, interviewPage, mapPage, moxMark, setSections, sourceIndexPage, type PageMeta } from './templates.ts';
 import { numberChapter, parseSteps, renderSteps, renderTabs } from './book.mjs';
 
+import { sourceNotes } from './source-notes.ts';
+import { fenceNotes, labCommandNote, labOutputNotes } from './output-notes.ts';
 import { courseMap } from '../scripts/course-map.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -49,7 +51,9 @@ const highlighter = await createHighlighter({
 });
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-function highlight(code: string, lang: string, options: { start?: number; hl?: Set<number> } = {}) {
+const noteButton = '<button class="note-toggle" type="button" aria-pressed="true">逐行注释</button>';
+
+function highlight(code: string, lang: string, options: { start?: number; hl?: Set<number>; notes?: string[] } = {}) {
   const language = highlighter.getLoadedLanguages().includes(lang) ? lang : 'text';
   return highlighter.codeToHtml(code, {
     lang: language,
@@ -57,7 +61,18 @@ function highlight(code: string, lang: string, options: { start?: number; hl?: S
     defaultColor: false,
     transformers: [{
       pre(node) { node.properties.style = `--start:${(options.start ?? 1) - 1}`; },
-      line(node, line) { if (options.hl?.has(line + (options.start ?? 1) - 1)) this.addClassToHast(node, 'hl'); },
+      line(node, line) {
+        const n = line + (options.start ?? 1) - 1;
+        if (options.hl?.has(n)) this.addClassToHast(node, 'hl');
+        if (!options.notes) return;
+        node.properties['data-line'] = n;
+        node.children = [{ type: 'element', tagName: 'span', properties: { className: ['line-code'] }, children: node.children }];
+        const note = options.notes[line - 1];
+        if (note) {
+          node.children.push({ type: 'element', tagName: 'span', properties: { className: ['line-note'], 'data-range': n },
+            children: [{ type: 'text', value: note }] });
+        }
+      },
     }],
   });
 }
@@ -146,9 +161,9 @@ function renderExcerpt(kind: 'pi' | 'code', args: string, where: { slug: string;
   const badge = `<span class="src-badge ${kind}">${source}</span>`;
   const label = opts.title ? `<span class="src-title">${esc(decodeURIComponent(opts.title))}</span>` : '';
   const collapsed = opts.collapse === 'true' || (opts.collapse !== 'false' && lineCount > 60);
-  return `<figure class="src ${kind}${collapsed ? ' collapsible collapsed' : ''}">
-<figcaption>${badge}<a class="src-path" href="${url}" target="_blank" rel="noopener">${esc(ex.file)}<span class="src-lines">:${ex.start}${ex.end > ex.start ? '–' + ex.end : ''}</span></a>${label}<button class="copy" type="button" aria-label="复制代码">复制</button></figcaption>
-${highlight(ex.code, opts.lang ?? langOf(ex.file), { start: ex.start, hl })}
+  return `<figure class="src annotated-box ${kind}${collapsed ? ' collapsible collapsed' : ''}">
+<figcaption>${badge}<a class="src-path" href="${url}" target="_blank" rel="noopener">${esc(ex.file)}<span class="src-lines">:${ex.start}${ex.end > ex.start ? '–' + ex.end : ''}</span></a>${label}${noteButton}<button class="copy" type="button" aria-label="复制代码">复制</button></figcaption>
+${highlight(ex.code, opts.lang ?? langOf(ex.file), { start: ex.start, hl, notes: sourceNotes(ex.file, ex.start, ex.code) })}
 ${collapsed ? `<button class="expand" type="button">展开全部 ${lineCount} 行</button>` : ''}
 </figure>`;
 }
@@ -170,11 +185,22 @@ function runLab(command: string, where: string, mergeStderr = true) {
  * 实验的纯文本输出里，可能夹着 Markdown 表格（以 | 开头、带 | --- | 分隔行的连续几行）。
  * 表格渲染成真正的表格，其余部分保持等宽文本。
  */
-function renderMixedOutput(output: string): string {
+function renderMixedOutput(output: string, notesFor: (text: string) => string[]): string {
   const lines = output.split('\n');
   const parts: string[] = [];
   let text: string[] = [];
-  const flush = () => { if (text.join('').trim()) parts.push(`<pre class="lab-out">${esc(text.join('\n').replace(/^\n+|\n+$/g, ''))}</pre>`); text = []; };
+  const flush = () => {
+    const code = text.join('\n').replace(/^\n+|\n+$/g, '');
+    if (code.trim()) {
+      const notes = notesFor(code);
+      const rows = code.split('\n').map((line, i) => {
+        const note = notes[i];
+        return `<span class="line" data-line="${i + 1}"><span class="line-code">${esc(line)}</span>${note ? `<span class="line-note" data-range="${i + 1}">${esc(note)}</span>` : ''}</span>`;
+      });
+      parts.push(`<pre class="lab-out annotated-lines"><code>${rows.join('\n')}</code></pre>`);
+    }
+    text = [];
+  };
   for (let i = 0; i < lines.length; i++) {
     if (lines[i].startsWith('|') && /^\|\s*-{3}/.test(lines[i + 1] ?? '')) {
       flush();
@@ -193,9 +219,10 @@ function renderLab(args: string, where: string, recorded: boolean) {
   const output = runLab(command, where).trimEnd();
   const body = mode === 'md'
     ? `<div class="lab-md">${md.render(output)}</div>`
-    : renderMixedOutput(output);
-  return `<figure class="lab">
-<figcaption><code class="lab-cmd"><span>$</span> ${esc(command)}</code><span class="lab-label">${recorded ? '历史录制 · 本地读取' : '本地运行输出'}</span><button class="copy" type="button" data-copy="${esc(command)}">复制命令</button></figcaption>
+    : renderMixedOutput(output, text => labOutputNotes(command, text));
+  return `<figure class="lab annotated-box">
+<figcaption><code class="lab-cmd"><span>$</span> ${esc(command)}</code><span class="lab-label">${recorded ? '历史录制 · 本地读取' : '本地运行输出'}</span>${noteButton}<button class="copy" type="button" data-copy="${esc(command)}">复制命令</button></figcaption>
+<p class="command-note">${esc(labCommandNote(command))}</p>
 ${body}
 </figure>`;
 }
@@ -205,9 +232,10 @@ function renderInclude(file: string, where: string) {
   const path = join(ROOT, file);
   if (!existsSync(path)) { errors.push(`${where}: 找不到 ${file}`); return ''; }
   const content = readFileSync(path, 'utf8').trimEnd();
-  // 录制的文本记录里如果有表格（比如评测报告），用和实验输出一样的方式渲染
-  const body = file.endsWith('.txt') && /^\|.*\n\|\s*-{3}/m.test(content) ? `<div class="recorded-mixed">${renderMixedOutput(content)}</div>` : highlight(content, langOf(file));
-  return `<figure class="src plain recorded"><figcaption><span class="src-lang">${esc(file)}</span><button class="copy" type="button" aria-label="复制">复制</button></figcaption>${body}</figure>`;
+  const body = file.endsWith('.txt') && /^\|.*\n\|\s*-{3}/m.test(content)
+    ? renderMixedOutput(content, text => labOutputNotes(file, text))
+    : highlight(content, langOf(file), { notes: sourceNotes(file, 1, content) });
+  return `<figure class="src plain recorded annotated-box"><figcaption><span class="src-lang">${esc(file)}</span>${noteButton}<button class="copy" type="button" data-copy="${esc(content)}">复制</button></figcaption>${body}</figure>`;
 }
 
 function renderTrace(args: string, where: string) {
@@ -262,7 +290,9 @@ md.renderer.rules.fence = (tokens, i) => {
   const token = tokens[i];
   const lang = token.info.trim().split(/\s+/)[0] || 'text';
   if (lang === 'mermaid') return `<figure class="diagram lesson-diagram"><pre class="mermaid">${esc(token.content)}</pre><figcaption>示意图 · 点击放大</figcaption></figure>`;
-  return `<figure class="src plain"><figcaption><span class="src-lang">${esc(lang === 'text' ? '' : lang)}</span><button class="copy" type="button" aria-label="复制代码">复制</button></figcaption>${highlight(token.content.replace(/\n$/, ''), lang)}</figure>`;
+  const code = token.content.replace(/\n$/, '');
+  const notes = fenceNotes(code, lang);
+  return `<figure class="src plain annotated-box"><figcaption><span class="src-lang">${esc(lang === 'text' ? '' : lang)}</span>${noteButton}<button class="copy" type="button" aria-label="复制代码">复制</button></figcaption>${highlight(code, lang, { notes })}</figure>`;
 };
 md.renderer.rules.table_open = () => '<div class="table-wrap"><table>';
 md.renderer.rules.table_close = () => '</table></div>';
@@ -388,7 +418,7 @@ function sectionIndex(html: string, url: string, chapter: string, title: string)
   const rows: { url: string; chapter: string; title: string; section?: string; text: string }[] = [];
   for (const part of parts) {
     const head = part.match(/^<h[23][^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/h[23]>/);
-    const text = plain(head ? part.slice(head[0].length) : part).slice(0, 8000);
+    const text = plain(head ? part.slice(head[0].length) : part);
     rows.push(head ? { url: `${url}#${head[1]}`, chapter, title, section: plain(head[2]), text } : { url, chapter, title, text });
   }
   return rows;

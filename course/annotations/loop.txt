@@ -1,0 +1,1220 @@
+@ packages/agent/src/agent-loop.ts
+111	export async function runAgentLoop(	导出异步入口 runAgentLoop，其他模块可以用它开始一次新的运行。
+112	prompts: AgentMessage[],	prompts 是此次追加的输入消息数组，类似 Python 的 list[AgentMessage]。
+113	context: AgentContext,	context 带着先前的消息和本轮可以使用的工具。
+114	config: AgentLoopConfig,	config 提供模型、消息转换函数以及可选的轮次回调。
+115	emit: AgentEventSink,	emit 是调用者传入的事件发送函数，界面可以通过它观察循环。
+116	signal: AbortSignal | undefined,	取消信号也允许是 undefined，表示调用者没有传信号。
+117	streamFn: StreamFn,	streamFn 指定用哪个函数读取模型的流式回复。
+118	): Promise<AgentMessage[]> {	调用者 await 这个 Promise 后，得到本次新增的消息数组。
+119	const initialMessages = declareToolChanges(context, prompts);	把工具清单相对上次的变化登记进起始消息，供后面的模型请求使用。
+120	const newMessages: AgentMessage[] = [...initialMessages];	展开 initialMessages 新建数组，后续往里追加本次产生的回复和工具结果。
+121	const currentContext: AgentContext = {	声明本次 runAgentLoop 使用的新上下文对象，类型限制为 AgentContext。
+122	...context,	对象展开把旧上下文的字段带过来，随后可以单独替换其中的 messages。
+123	messages: [...context.messages, ...initialMessages],	用新数组覆盖 messages，顺序是旧历史在前、本次起始消息在后。
+124	};	右花括号与第 121 行配对，结束赋给 currentContext 的对象（含 messages）。末尾分号结束这条声明或语句。
+126	await emit({ type: "agent_start" });	等待发送一次运行开始事件，让订阅者有机会先更新状态。
+127	await emit({ type: "turn_start" });	再通知订阅者第一轮已经开始。一次运行可以包含多轮。
+128	for (const message of initialMessages) {	for…of 依次取出起始消息，每次用局部名 message 指代一条。
+129	await emit({ type: "message_start", message });	告知订阅者开始处理这条消息；缩写 message 等价于 message: message。
+130	await emit({ type: "message_end", message });	起始消息已完整到手，紧接着就为同一条消息发出结束事件。
+131	}	右花括号与第 128 行配对，结束从 initialMessages 逐项取出 message 的循环体。
+133	await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn());	等内部循环完成。空值合并运算符 ?? 只在未提供流函数时取默认实现。
+134	return newMessages;	把累积的本次新增消息交还调用者，调用前已有的历史不在这个数组里。
+135	}	右花括号与第 118 行配对，结束 runAgentLoop 的函数体。
+181	let config = initialConfig;	用可重新赋值的 let 保存当前配置，后续允许宿主在两轮之间更换它。
+182	let lastCompletedTurn: PrepareNextTurnContext | undefined;	保存上轮完成时的消息和上下文；第一轮尚无上轮，故类型允许 undefined。
+183	let explicitContinuation = false;	暂时没有宿主明确提出的继续请求，用布尔变量记住这个决定。
+184	// Check for steering messages at start (user may have typed while waiting)	用户可能在开始运行前已经插话，因此收取队列的时机早于第一次请求模型。
+185	let pendingMessages: AgentMessage[] = (await config.getSteeringMessages?.()) || [];	调用可选的取插话函数并等待；没有函数或没有返回值时，把 pendingMessages 设为空数组。
+187	// Outer loop: continues when queued follow-up messages arrive after agent would stop	外层循环专门处理原本该停下时到来的 follow-up，后续任务也可继续沿用这段历史。
+188	while (true) {	while (true) 进入外层循环，是否退出由后面的队列与继续条件决定。
+189	let hasMoreToolCalls = true;	初始设为 true，以便即使没有待处理插话，内层也会执行第一轮。
+191	// Inner loop: process tool calls and steering messages	内层处理同一次任务中的工具反馈和用户插话，每次迭代对应一个模型轮次。
+192	while (hasMoreToolCalls || pendingMessages.length > 0) {	有工具反馈需要模型处理，或有待发插话时进入下一轮；|| 表示满足其一即可。
+193	let preparedMessages: AgentMessage[] = [];	为宿主可能补入的新消息开一个本轮专用空数组。
+194	if (lastCompletedTurn) {	有已经完成的上一轮时，才需要宿主准备下一轮。
+195	const nextTurnSnapshot = await config.prepareNextTurn?.(lastCompletedTurn);	把上轮快照交给可选回调并等待结果，例如等待宿主压缩上下文。
+196	if (nextTurnSnapshot) {	仅在宿主确实返回快照时，才覆盖下面几项配置。
+197	currentContext = nextTurnSnapshot.context ?? currentContext;	宿主给了新上下文就替换，否则 ?? 保留当前上下文。
+198	preparedMessages = nextTurnSnapshot.messages ?? [];	取宿主要补入的消息，空缺时本轮就不额外加消息。
+199	config = {	用新对象替换本轮的 config，以便只覆盖宿主刚修改的设置。
+200	...config,	展开旧 config 保留未在新快照中改变的配置项。
+201	model: nextTurnSnapshot.model ?? config.model,	快照给出新模型就用它，否则 ?? 沿用当前模型。
+202	reasoning:	下面的条件表达式将决定下一轮请求采用哪个 reasoning 配置。
+203	nextTurnSnapshot.thinkingLevel === undefined	宿主若没指定 thinkingLevel，值为 undefined，表示这次没有要求改变思考等级。
+204	? config.reasoning	问号后的分支处理未指定等级的情况，直接采用现有 config.reasoning。
+205	: nextTurnSnapshot.thinkingLevel === "off"	冒号引入另一种情况：既然给了等级，再判断它是否明示为 off。
+206	? undefined	若明确要求关闭推理，就把 reasoning 配置设为 undefined。
+207	: nextTurnSnapshot.thinkingLevel,	其余明确给出的思考等级原样写入这一轮的 reasoning。
+208	};	右花括号与第 199 行配对，结束赋给 config 的对象（含 model、reasoning）。末尾分号结束这条声明或语句。
+209	}	右花括号与第 196 行配对，结束 if 分支（宿主返回了下一轮准备快照）。
+210	// Preparation can be long-running (for example, compaction). Pick up steering	像上下文压缩这样的准备工作可能较慢，等待期间用户仍能输入新指令。
+211	// queued while it ran. Only poll again if the earlier poll returned nothing;	准备结束时，只有早先那次轮询没取到消息才需要再取队列。
+212	// otherwise one-at-a-time mode would deliver two messages in this turn.	单条交付模式下如果重复取队列，两条插话就会挤进本应只收到一条的轮次。
+213	if (pendingMessages.length === 0) {	检查当前待发列表确实为空，避免覆盖刚刚已经取出的插话。
+214	pendingMessages = (await config.getSteeringMessages?.()) || [];	再次向可选的插话队列取消息，等到的结果作为本轮待发输入；缺省时用空列表。
+215	}	右花括号与第 213 行配对，结束 if 分支（此轮尚没有待发送的插话）。
+216	await emit({ type: "turn_start" });	完成准备后发布新一轮开始事件，订阅者现在能跟踪这一轮。
+250	// Stream assistant response	此处开始处理本轮助手回复，流式生成和最终消息组装由下面的调用完成。
+251	const message = await streamAssistantResponse(currentContext, config, signal, emit, streamFunction);	把上下文、配置和取消信号交给流函数，await 等它产出一整条 AssistantMessage。
+252	newMessages.push(message);	把最终助手消息登记进本次新增列表。
+254	if (message.stopReason === "error" || message.stopReason === "aborted") {	error 或 aborted 都走立即收尾分支，后续工具执行逻辑不会处理该回复。
+255	lastCompletedTurn = {	即使助手失败也组装轮末快照，让宿主检查停止时发生了什么。
+256	message,	快照里的 message 就是刚拿到的错误或中止回复。
+257	toolResults: [],	这条失败回复没有进入工具执行，所以快照的结果列表为空。
+258	context: currentContext,	把停止时的完整上下文放进快照，供轮末钩子检查历史。
+259	newMessages,	把这次运行目前新增的所有消息也放进快照，保留本轮以前的新增内容。
+260	};	右花括号与第 255 行配对，结束赋给 lastCompletedTurn 的对象（含 message、toolResults、context）。末尾分号结束这条声明或语句。
+261	await config.finishTurn?.(lastCompletedTurn, signal);	即使模型失败也等待宿主的轮末回调，这里不再使用其返回决定。
+262	await emit({ type: "turn_end", message, toolResults: [] });	通知订阅者本轮结束，明确此次没有执行工具。
+263	await emit({ type: "agent_end", messages: newMessages });	发出整次运行的结束事件，把已累积的新消息交给订阅者。
+264	return;	return 从循环函数直接返回，跳过其余轮次。
+265	}	右花括号与第 254 行配对，结束 if 分支（模型生成以错误或取消状态结束）。
+267	// Check for tool calls	收到完整助手消息后，要查看它是否向客户端提出了工具请求。
+268	const toolCalls = message.content.filter((c) => c.type === "toolCall");	filter 用块的 type 筛选，toolCalls 只保留助手内容里的 toolCall 块。
+270	const toolResults: ToolResultMessage[] = [];	为本轮各项工具结果建立空数组，之后按顺序收集。
+271	hasMoreToolCalls = false;	先假定工具不会触发下一轮，真的执行批次后再更新。
+272	if (toolCalls.length > 0) {	只有找到至少一项工具调用时才处理该批。
+273	// A "length" stop means the output was cut off by the token limit, so	停止原因 length 说明模型达到了输出 token 上限，回复可能只写到一半。
+274	// every tool call in the message may carry truncated arguments. Fail	截断标志属于整条回复，里面每项调用的参数都有可能未写全。
+275	// them all instead of executing potentially borked calls.	这种情况下整批生成失败结果，避免根据残缺参数实际操作文件或命令。
+276	const executedToolBatch =	executedToolBatch 接收下面两个异步分支之一的返回值，后续统一读取批次消息。
+277	message.stopReason === "length"	用本条回复的 stopReason 判定是否走截断处理分支。
+278	? await failToolCallsFromTruncatedMessage(toolCalls, emit)	若为 length，等待生成逐项截断错误；emit 用于投递相应事件。
+279	: await executeToolCalls(currentContext, message, config, signal, emit);	否则才把完整回复交给真实工具执行器，等回整批结果。
+280	toolResults.push(...executedToolBatch.messages);	用 ... 把批处理返回的结果逐条追加到 toolResults，避免把数组嵌套进去。
+281	hasMoreToolCalls = !executedToolBatch.terminate;	取批次终止标记的反值。没有要求整批结束时，模型还需要看到工具结果。
+283	for (const result of toolResults) {	遍历本轮每一条工具结果，同一份对象分别进入下面两个数组。
+284	currentContext.messages.push(result);	进入完整历史，让下一次模型请求看得到刚读到的文件等结果。
+285	newMessages.push(result);	进入本次新增列表，让调用 runAgentLoop 的代码也能取得该结果。
+286	}	右花括号与第 283 行配对，结束从 toolResults 逐项取出 result 的循环体。
+287	}	右花括号与第 272 行配对，结束 if 分支（这条助手回复中至少有一项工具调用）。
+289	lastCompletedTurn = {	把这轮助手消息、工具结果等组成快照，供紧接着的轮末回调判断。
+295	const decision = await config.finishTurn?.(lastCompletedTurn, signal);	等宿主处理轮末快照和取消信号；未注册 finishTurn 时 decision 是 undefined。
+296	await emit({ type: "turn_end", message, toolResults });	通知订阅者这轮的助手消息和整批工具结果已经齐备。
+298	if (decision?.action === "end") {	读取宿主决策的 action，只有明确指定 end 才立刻终止整次运行。
+299	await emit({ type: "agent_end", messages: newMessages });	先发 agent_end，把本次新增的消息一同送给订阅者。
+300	return;	从运行函数返回，后续插话队列、追加任务和工具轮次都不会再处理。
+301	}	右花括号与第 298 行配对，结束 if 分支（宿主的轮末决定明确要求结束运行）。
+303	explicitContinuation = decision?.action === "continue";	只有宿主明确返回 continue 才记录额外再运行一轮的要求。
+304	pendingMessages = (await config.getSteeringMessages?.()) || [];	查询当前待发的用户插话，回调缺失或无返回时按空数组处理。
+305	if (hasMoreToolCalls || pendingMessages.length > 0) {	工具还要求继续，或待发插话数组非空，已经足以触发下一轮。
+306	explicitContinuation = false;	清除显式继续标记，避免这些自然触发条件用完后又多请求一次。
+307	}	右花括号与第 305 行配对，结束 if 分支（工具结果还要模型接手，或用户仍有待发插话）。
+308	}	右花括号与第 192 行配对，结束以 hasMoreToolCalls || pendingMessages.length > 0 为继续条件的 while 循环体。
+310	// Agent would stop here. Check for follow-up messages.	正常循环本可以结束，此时仍需检查用户留待本次任务收尾后执行的后续请求。
+311	const followUpMessages = (await config.getFollowUpMessages?.()) || [];	有注册回调就等待取出 follow-up 消息，否则以空数组表示没有后续任务。
+312	if (followUpMessages.length > 0) {	检查是否真的拿到了追加消息。
+313	// Set as pending so inner loop processes them	将追加消息交回同一套内层循环处理，避免另造一种消息发送流程。
+314	explicitContinuation = false;	有真实的后续消息可继续运行，宿主的单次额外继续提示便已满足。
+315	pendingMessages = followUpMessages;	让 pendingMessages 指向刚取出的追加消息，下一轮从这里取得输入。
+316	continue;	continue 回到外层开头，让内层按正常路径处理追加消息。
+317	}	右花括号与第 312 行配对，结束 if 分支（追加任务队列这次返回了至少一条消息）。
+319	// No natural request was selected, so fulfill the continuation decision with one context-only turn.	没有新工具和排队消息时，宿主仍可能要求用现有上下文单独再问一次模型。
+320	if (explicitContinuation) {	检查先前记住的显式继续决策，决定是否安排这个无新输入的轮次。
+321	explicitContinuation = false;	先消费掉布尔标记，使这个 continue 请求最多触发一次额外轮次。
+322	continue;	跳回外层开头，再进入内层用已有消息请求模型。
+323	}	右花括号与第 320 行配对，结束 if 分支（宿主曾明确要求在原上下文上额外再跑一轮）。
+325	// No more messages, exit	到这里已找不到工具请求、排队消息或显式继续要求，可以收尾。
+326	break;	break 跳出整层运行循环，不再继续轮询。
+327	}	右花括号与第 188 行配对，结束以 true 为继续条件的 while 循环体。
+390	async function streamAssistantResponse(	定义异步函数，负责把一次上下文请求转换成完整助手回复。
+391	context: AgentContext,	context 携带当前可见的 Agent 消息，上下文转换从它的 messages 开始。
+392	config: AgentLoopConfig,	config 提供模型与上下文转换、密钥等钩子，决定本次请求怎样发送。
+393	signal: AbortSignal | undefined,	可选取消信号沿转换和网络请求向下传递，undefined 表示没有传入信号。
+394	emit: AgentEventSink,	emit 是向上层发送消息增量等生命周期事件的函数。
+395	streamFunction: StreamFn,	streamFunction 是本次真正调用的模型流式函数，由调用者传入。
+396	): Promise<AssistantMessage> {	等待这个函数最终得到一条完整助手消息，中间增量通过事件另外投递。
+397	// Apply context transform if configured (AgentMessage[] → AgentMessage[])	如果定义了上下文变换，先在 Agent 自己的消息格式上完成它。
+398	let messages = context.messages;	将上下文中的原始消息列表绑定到局部变量，稍后可用变换后的列表替换。
+399	if (config.transformContext) {	判断宿主是否提供 transformContext，缺少时直接沿用原始消息。
+400	messages = await config.transformContext(messages, signal);	等钩子转换完列表，并向它传入取消信号；接下来处理的是它返回的 messages。
+401	}	右花括号与第 399 行配对，结束 if 分支（宿主提供了发送前的上下文变换函数）。
+403	// Convert to LLM-compatible messages (AgentMessage[] → Message[])	下一阶段把宿主可扩展的 Agent 消息转换成模型层可以识别的 Message。
+404	const llmMessages = await config.convertToLlm(messages);	等待 convertToLlm，然后将转换结果保存在 llmMessages 中供模型请求使用。
+406	const llmContext = normalizeContext({ messages: llmMessages });	以转换后的 messages 创建并规范化本次发给模型层的上下文。
+408	// Resolve API key (important for expiring tokens)	密钥可能过期，因此这个请求真正发出前会再尝试取得可用密钥。
+409	const resolvedApiKey =	定义 resolvedApiKey 来保存本次请求实际采用的密钥。
+410	(config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;	若有获取函数就按模型的 provider 异步取密钥；若没取到可用值，回退到 config.apiKey。
+412	const response = await streamFunction(config.model, llmContext, {	开始读指定模型的响应流，传入上一步的模型上下文。
+413	...config,	将已有配置展开到即将传给模型的请求选项中。
+414	apiKey: resolvedApiKey,	使用本次实际解析出的 apiKey 覆盖展开带来的原配置值。
+415	identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),	将内置 Agent 客户端标识和宿主自定义的标识合并后传给模型层。
+416	signal,	将本次运行的取消信号继续传到底层模型请求。
+488	async function failToolCallsFromTruncatedMessage(	定义截断处理函数，一次把这条助手回复里的所有调用转成错误结果。
+489	toolCalls: AgentToolCall[],	toolCalls 是截断助手消息中的调用列表，每项都需要获得配对的失败结果。
+490	emit: AgentEventSink,	emit 是通知订阅者某项调用开始和结束的事件出口。
+491	): Promise<ExecutedToolCallBatch> {	这个异步分支返回一批工具结果及是否该终止循环的提示。
+492	const messages: ToolResultMessage[] = [];	建立专门收集截断错误的工具结果列表。
+493	for (const toolCall of toolCalls) {	逐个取出模型要求执行的调用，即使本批全部失败也要各自配对。
+494	await emit({	等待发出工具阶段的开始通知，即使后面要拒绝执行也保留这段事件顺序。
+495	type: "tool_execution_start",	事件的 type 告诉订阅者该项进入工具处理阶段，不表示真实工具已经运行。
+496	toolCallId: toolCall.id,	复制原始 toolCall.id，使这一阶段的开始和结束事件可按 ID 对应。
+497	toolName: toolCall.name,	将模型点名的具体工具名称带进开始事件，让界面能显示工具名。
+498	args: toolCall.arguments,	把截断回复中目前收到的参数放进事件，方便展示这次尝试调用了什么。
+499	});	右花括号与第 494 行配对，结束传给 emit 的对象（type 为 tool_execution_start）。右圆括号与第 494 行配对，结束 emit 的调用参数。
+500	const finalized: FinalizedToolCallOutcome = {	新建这一次拒绝执行的最终状态，后续用它构造结束事件及工具消息。
+501	toolCall,	保留原 toolCall 对象，生成错误反馈时仍可找回原始 ID 和工具名。
+502	result: createErrorToolResult(	由错误结果构造函数把下一行的说明包装成模型可读的工具结果。
+503	`Tool call "${toolCall.name}" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.`,	模板字符串在说明里插入工具名称，并请模型用完整参数重新发起调用。
+504	),	右圆括号与第 502 行配对，结束 createErrorToolResult 的调用参数。末尾逗号分隔列表中的项目。
+505	isError: true,	明确把这项结果标为失败，实际工具函数没有运行。
+506	};	右花括号与第 500 行配对，结束赋给 finalized 的对象（含 toolCall、result、isError）。末尾分号结束这条声明或语句。
+507	await emitToolExecutionEnd(finalized, emit);	向订阅者发出这项工具处理结束的事件并等待完成。
+508	const toolResultMessage = createToolResultMessage(finalized);	把内部处理状态转成可以放进消息历史的工具结果。
+509	await emitToolResultMessage(toolResultMessage, emit);	发布工具结果消息对应的事件，界面可据此展示错误。
+510	messages.push(toolResultMessage);	按原调用顺序把结果加入本批返回数组。
+511	}	右花括号与第 493 行配对，结束从 toolCalls 逐项取出 toolCall 的循环体。
+512	return { messages, terminate: false };	返回错误结果，但不要求立即终止整个 Agent，模型下一轮可以纠正调用。
+513	}	右花括号与第 491 行配对，结束 failToolCallsFromTruncatedMessage 的函数体。
+518	async function executeToolCalls(	定义批量执行入口，根据配置以及具体工具选择串行或并行策略。
+519	currentContext: AgentContext,	当前上下文里有已注册的工具表，可按工具名查执行模式。
+520	assistantMessage: AssistantMessage,	assistantMessage 携带这一轮模型提出的一整批工具调用。
+521	config: AgentLoopConfig,	config 给批处理提供全局执行模式及工具前后的钩子。
+522	signal: AbortSignal | undefined,	signal 把调用方的中止意图传给这个批次。
+523	emit: AgentEventSink,	emit 用于逐次报告工具开始、更新、结束以及结果。
+524	): Promise<ExecutedToolCallBatch> {	等该异步批次完成，得到一组工具消息及整批的终止提示。
+525	const toolCalls = assistantMessage.content.filter((c) => c.type === "toolCall");	从助手回复的内容块中仅挑出标记为 toolCall 的块。
+526	const hasSequentialToolCall = toolCalls.some(	用 some 检查本批是否至少有一项要求顺序执行，一项即可改变全批策略。
+527	(tc) => currentContext.tools?.find((t) => t.name === tc.name)?.executionMode === "sequential",	针对当前调用按名字查当前工具表，只有查到且 executionMode 为 sequential 才命中。
+528	);	右圆括号与第 526 行配对，结束 toolCalls.some 的调用参数。末尾分号结束这条声明或语句。
+529	if (config.toolExecution === "sequential" || hasSequentialToolCall) {	全局要求串行，或本批有工具要求串行，任一成立都进入这个分支。
+530	return executeToolCallsSequential(currentContext, assistantMessage, toolCalls, config, signal, emit);	将相同的上下文、调用列表及信号交给串行执行器，直接返回其结果。
+531	}	右花括号与第 529 行配对，结束 if 分支（全局要求串行，或本批中的某项工具要求串行）。
+532	return executeToolCallsParallel(currentContext, assistantMessage, toolCalls, config, signal, emit);	其余情况交给并行批处理函数，让可并行的调用同时进行。
+533	}	右花括号与第 524 行配对，结束 executeToolCalls 的函数体。
+642	assistantMessage,	把发出该项调用的整条助手消息传给收尾函数，让后置钩子能看到来源。
+643	preparation,	preparation 指向已经选定的工具和校验过的参数，收尾阶段可以复查它们。
+644	executed,	executed 带来真正执行后产生的结果和错误状态。
+645	config,	将工具钩子配置传给收尾函数，以确定是否需要运行执行后钩子。
+646	signal,	将本次取消信号继续向下传递，让异步的收尾操作也可感知中止。
+647	);	右圆括号与第 640 行配对，结束 finalizeExecutedToolCall 的调用参数。末尾分号结束这条声明或语句。
+648	await emitToolExecutionEnd(finalized, emit);	等这个调用发布结束事件，订阅者可以看到它已执行完。
+649	return finalized;	将最终工具状态作为此异步分支的返回值。
+650	});	右花括号与第 629 行配对，结束 finalizedCalls.push 的回调体。右圆括号与第 629 行配对，结束 finalizedCalls.push 的调用参数。
+651	if (signal?.aborted) {	检查运行是否在安排这批调用期间被取消，?. 表示无信号时不会抛错。
+652	break;	中止时跳出安排后续调用的循环，已经启动的调用仍会进入下面的汇总。
+653	}	右花括号与第 651 行配对，结束 if 分支（取消信号已被触发）。
+654	}	右花括号与第 606 行配对，结束从 toolCalls 逐项取出 toolCall 的循环体。
+656	const orderedFinalizedCalls = await Promise.all(	等所有已登记项完成，Promise.all 返回数组的次序与登记次序相同。
+657	finalizedCalls.map((entry) => (typeof entry === "function" ? entry() : Promise.resolve(entry))),	map 逐项检查类型：待启动的函数现在调用，已经是结果的值用 Promise.resolve 包起来。
+658	);	右圆括号与第 656 行配对，结束 Promise.all 的调用参数。末尾分号结束这条声明或语句。
+659	const messages: ToolResultMessage[] = [];	创建要交回循环的工具消息列表。
+660	for (const finalized of orderedFinalizedCalls) {	依照刚恢复的原始调用顺序遍历最终结果。
+661	const toolResultMessage = createToolResultMessage(finalized);	将单项最终结果变成有角色和调用 ID 的消息。
+662	await emitToolResultMessage(toolResultMessage, emit);	等该条结果消息的事件发出，订阅者据此更新消息历史。
+663	messages.push(toolResultMessage);	再把这条消息追加到函数要返回的列表。
+664	}	右花括号与第 660 行配对，结束从 orderedFinalizedCalls 逐项取出 finalized 的循环体。
+666	return {	以一个对象把批处理产生的消息和提前终止决定一同返回给循环。
+667	messages,	返回按工具调用顺序收集的消息数组，供循环追加进历史。
+668	terminate: shouldTerminateToolBatch(orderedFinalizedCalls),	根据每一项的最终状态计算整批 terminate，而非只看最后完成的工具。
+669	};	右花括号与第 666 行配对，结束 executeToolCallsParallel 返回的对象（含 messages、terminate）。末尾分号结束这条声明或语句。
+670	}	右花括号与第 603 行配对，结束 executeToolCallsParallel 的函数体。
+700	function shouldTerminateToolBatch(finalizedCalls: FinalizedToolCallOutcome[]): boolean {	定义布尔判断函数，输入是这批已完成的工具调用。
+701	return finalizedCalls.length > 0 && finalizedCalls.every((finalized) => finalized.result.terminate === true);	数组必须非空且每一项结果都明确要求 terminate；一个工具提出就停止整批并不成立。
+702	}	右花括号与第 700 行配对，结束 shouldTerminateToolBatch 的函数体。
+718	async function prepareToolCall(	定义执行前的异步准备步骤，可以返回可执行的调用或一份立即结果。
+719	currentContext: AgentContext,	当前上下文提供运行时环境及默认的工具注册表。
+720	assistantMessage: AssistantMessage,	原助手消息传给前置钩子，使钩子能结合该条回复检查这一次请求。
+721	toolCall: AgentToolCall,	toolCall 表示批次中当前要准备的单项调用，含 ID、名字和参数。
+722	config: ToolCallHooks,	config 携带可能存在的执行前拦截钩子。
+723	signal: AbortSignal | undefined,	signal 允许缺省，执行前及等待钩子后都可检查它是否已取消。
+724	tools: readonly AgentTool<any>[] = currentContext.tools ?? [],	默认从上下文取工具表；readonly 限制本函数修改数组，若没有工具则用空数组。
+725	): Promise<PreparedToolCall | ImmediateToolCallOutcome> {	联合类型表示等待后只有两个分支：经过校验的调用，或无需执行就能返回的结果。
+726	const tool = tools.find((t) => t.name === toolCall.name);	find 按调用的名字查找匹配的工具定义，找不到会得到 undefined。
+727	if (!tool) {	按名字没有找到已注册工具时，走无需执行的错误分支。
+728	return {	立即返回一个失败结果对象，跳过后面的校验、钩子和执行步骤。
+729	kind: "immediate",	immediate 是判别字段，上层据此知道已有最终反馈，无需调用工具。
+730	result: createErrorToolResult(`Tool ${toolCall.name} not found`),	将找不到的工具名插入错误文本，让模型知道应改正哪个名称。
+731	isError: true,	把未注册工具的结果标为失败，以便 UI 和下轮模型区分成功结果。
+732	};	右花括号与第 728 行配对，结束 prepareToolCall 返回的对象（kind 为 immediate）。末尾分号结束这条声明或语句。
+733	}	右花括号与第 727 行配对，结束 if 分支（可用工具表中没有找到该名称的工具）。
+735	try {	将参数准备、模式校验与拦截钩子放入异常处理范围。
+736	const preparedToolCall = prepareToolCallArguments(tool, toolCall);	先让这个工具对原始调用参数做兼容整理，得到待校验的调用。
+737	const validatedArgs = validateToolArguments(tool, preparedToolCall);	按工具声明的参数模式校验整理后的调用，取得此后可以交给工具的实际参数。
+738	if (config.beforeToolCall) {	只有注册了执行前钩子才进入拦截流程。
+739	const beforeResult = await config.beforeToolCall(	用 await 等待执行前钩子决定放行或拦截，结果保存在 beforeResult。
+740	{	左花括号开始传给 config.beforeToolCall 的对象（含 assistantMessage、toolCall、args）。
+741	assistantMessage,	将原助手回复附给钩子，供它获取这次调用的上下文线索。
+742	toolCall,	单独传入当前 toolCall，钩子可读取其具体调用 ID 和工具名。
+743	args: validatedArgs,	在钩子的 args 字段传入已通过校验的参数，避免把原始未验证值用于判断。
+744	context: currentContext,	将本次运行的 currentContext 作为钩子上下文，让它访问当前历史及工具表。
+745	},	右花括号与第 740 行配对，结束传给 config.beforeToolCall 的对象（含 assistantMessage、toolCall、args）。末尾逗号分隔列表中的项目。
+746	signal,	把取消信号作为钩子的另一个实参，使钩子的异步操作有机会主动停止。
+747	);	右圆括号与第 739 行配对，结束 config.beforeToolCall 的调用参数。末尾分号结束这条声明或语句。
+748	if (signal?.aborted) {	等钩子返回后重新检查信号，捕获在等待期间发生的中止。
+749	return {	如果已经取消，立刻向上层返回中止结果，不再检查是否放行。
+750	kind: "immediate",	将这次中止标为 immediate，通知上层不要继续调用实际工具。
+751	result: createErrorToolResult("Operation aborted"),	用固定的中止原因创建可放进工具反馈的错误结果。
+752	isError: true,	以 isError 表明这次被取消的工具处理没有成功。
+753	};	右花括号与第 749 行配对，结束 prepareToolCall 返回的对象（kind 为 immediate）。末尾分号结束这条声明或语句。
+754	}	右花括号与第 748 行配对，结束 if 分支（取消信号已被触发）。
+755	if (beforeResult?.block) {	检查前置钩子有没有返回 block；没有钩子意见时可选链返回 undefined。
+756	const result = createErrorToolResult(beforeResult.reason || "Tool execution was blocked");	生成拦截错误，优先使用钩子给出的原因，缺少时使用默认的阻止说明。
+757	if (beforeResult.terminate === true) {	只有钩子明确写入布尔值 true，才接受它请求整批提前停止的意图。
+758	result.terminate = true;	将终止提示写到这项工具结果上，稍后整批会综合所有调用判断是否停止。
+759	}	右花括号与第 757 行配对，结束 if 分支（前置钩子明确要求将终止提示写入拦截结果）。
+760	return {	触发拦截后直接返回构造好的结果，不进入实际工具执行。
+761	kind: "immediate",	拦截结果属于 immediate 分支，上层可以直接投递结果事件。
+762	result,	将前面构造的、可能含终止提示的拦截错误对象装进返回值。
+763	isError: true,	明示该项被拦截的调用失败，避免上层将其当作正常输出。
+764	};	右花括号与第 760 行配对，结束 prepareToolCall 返回的对象（kind 为 immediate）。末尾分号结束这条声明或语句。
+765	}	右花括号与第 755 行配对，结束 if 分支（前置钩子要求阻止本次工具执行）。
+766	}	右花括号与第 738 行配对，结束 if 分支（已经注册工具执行前的回调）。
+767	if (signal?.aborted) {	正式放行前检查一次 signal，即使没有注册前置钩子也不能跳过取消判断。
+768	return {	在此刻发现取消就提前返回，让执行器收不到这组参数。
+769	kind: "immediate",	immediate 标明取消结果已经准备好，后续无需再执行或等待工具。
+770	result: createErrorToolResult("Operation aborted"),	生成 Operation aborted 反馈，说明本次停止是因为取消操作。
+771	isError: true,	在反馈上标记失败，使上层对取消结果使用错误状态。
+772	};	右花括号与第 768 行配对，结束 prepareToolCall 返回的对象（kind 为 immediate）。末尾分号结束这条声明或语句。
+773	}	右花括号与第 767 行配对，结束 if 分支（取消信号已被触发）。
+774	return {	全部检查通过后，返回供下一步执行器使用的准备结果。
+775	kind: "prepared",	prepared 判别值告诉上层：工具及参数已就绪，下一步才是真正执行。
+776	toolCall,	保存原工具调用供后面取 ID、关联结果并发事件。
+777	tool,	将按名字查到的实际工具对象放入准备结果，执行时从它取得 execute。
+778	args: validatedArgs,	将已经清理、校验过的值放到 args，实际工具收到这份参数。
+779	};	右花括号与第 774 行配对，结束 prepareToolCall 返回的对象（kind 为 prepared）。末尾分号结束这条声明或语句。
+780	} catch (error) {	如果上述准备、校验或钩子抛错，在这里接住抛出的值。
+781	return {	将准备阶段异常转为普通可返回的处理结果，不让这项调用直接击穿整个批次。
+782	kind: "immediate",	该错误使用 immediate 分支，表示工具尚未执行且以后也不用执行。
+783	result: createErrorToolResult(error instanceof Error ? error.message : String(error)),	若异常是 Error 则取 message，否则转成字符串，两种情况均生成可读工具错误。
+784	isError: true,	返回值明确带失败标志，便于把准备阶段的异常交还给模型。
+785	};	右花括号与第 781 行配对，结束 prepareToolCall 返回的对象（kind 为 immediate）。末尾分号结束这条声明或语句。
+786	}	右花括号与第 780 行配对，结束 catch 异常处理块（异常变量 error）。
+787	}	右花括号与第 725 行配对，结束 prepareToolCall 的函数体。
+821	export async function runToolCall(toolCall: AgentToolCall, options: RunToolCallOptions): Promise<AgentToolCallOutcome> {	导出只运行一个工具调用的入口，等待后取得这一个调用的处理结果。
+822	const { assistantMessage, context, signal } = options;	用对象解构分别取出助手消息、当前上下文和取消信号，后续可以直接按局部名称使用。
+823	const preparation = await prepareToolCall(context, assistantMessage, toolCall, options, signal, options.tools);	等待参数准备、校验和执行前钩子；显式传入 options.tools 供工具查找。
+824	if (preparation.kind === "immediate") {	根据准备结果的 kind 判断是否已经有直接反馈，使用判别后可安全读取对应字段。
+825	return { toolCall, result: preparation.result, isError: preparation.isError };	无需执行时连同原调用一并返回准备结果里的输出及错误标志。
+826	}	右花括号与第 824 行配对，结束 if 分支（执行前准备已直接产生结果，无需真正启动工具）。
+827	const executed = await executePreparedToolCall(preparation, signal, options.onUpdate ?? (() => {}));	对已准备好的工具执行一次，宿主未提供进度回调时用空函数接收更新。
+828	return finalizeExecutedToolCall(context, assistantMessage, preparation, executed, options, signal);	把执行结果交给执行后钩子收尾，再返回给调用者。
+829	}	右花括号与第 821 行配对，结束 runToolCall 的函数体。
+831	async function executePreparedToolCall(	定义实际进入工具 execute 函数的异步步骤。
+832	prepared: PreparedToolCall,	prepared 包含原调用、已经选定的工具以及经过模式校验的实参。
+833	signal: AbortSignal | undefined,	signal 为真实工具的工作提供可选的取消通知。
+834	onUpdate: ToolUpdateSink,	onUpdate 是接收中途进度的函数，工具可以多次提供未完成的部分结果。
+835	): Promise<ExecutedToolCallOutcome> {	等待执行步骤得到含结果、错误标志及计时的 ExecutedToolCallOutcome。
+836	const updateEvents: Promise<void>[] = [];	收集异步进度通知的 Promise，收尾时统一等它们完成。
+837	let acceptingUpdates = true;	这个布尔开关决定后续到达的工具进度还能否加入本次调用。
+838	const startedAt = performance.now();	用单调时钟记下开始时刻，避免系统时钟调整干扰耗时。
+839	const elapsed = () => Math.round(performance.now() - startedAt);	定义零参数函数，每次调用才现算已过的毫秒数并四舍五入。
+841	try {	将真实工具执行及后续事件等待置于 try 中，抛出的异常能转成工具失败反馈。
+842	const result = await prepared.tool.execute(	调用选定工具的异步 execute 方法，等待它给出最终结果。
+843	prepared.toolCall.id,	execute 的首个参数是这项原调用的 ID，供工具及进度消息标识同一项工作。
+844	prepared.args as never,	传入先前验证过的参数；as never 是编译期类型断言，不会在运行时改变参数或再做校验。
+845	signal,	把同一个取消信号传给工具，让工具自己的文件、网络或子进程操作可以响应取消。
+846	(partialResult) => {	定义作为 execute 入参的进度回调，partialResult 是工具刚产生的部分结果。
+847	if (!acceptingUpdates) return;	工具收尾后若仍有进度回调到达，直接从回调返回，不再投递该更新。
+848	updateEvents.push(Promise.resolve(onUpdate(partialResult)));	让同步或异步 onUpdate 的结果都变成 Promise，保存以便后续等待投递完成。
+849	},	右花括号与第 846 行配对，结束 prepared.tool.execute 的回调体。末尾逗号分隔列表中的项目。
+850	);	右圆括号与第 842 行配对，结束 prepared.tool.execute 的调用参数。末尾分号结束这条声明或语句。
+851	const durationMs = elapsed();	计算 execute 完成时的耗时，进度投递的后续等待不计入该值。
+852	acceptingUpdates = false;	工具执行成功返回后关闭进度入口，之后的更新不应混入此次调用。
+853	await Promise.all(updateEvents);	等待已登记的进度通知全部完成，才对上层宣布工具执行完毕。
+854	return { result, isError: result.isError === true, durationMs };	返回工具结果、是否显式标为错误及耗时，调用成功返回也可以携带 isError。
+855	} catch (error) {	真实执行或等待通知时抛出的异常进入该分支，错误值保存在 error。
+856	const durationMs = elapsed();	在进入错误分支时测量已过毫秒数，失败调用也可记录花费时间。
+857	acceptingUpdates = false;	失败后也关闭更新入口，拦住迟到的部分结果。
+858	await Promise.all(updateEvents);	等此前已登记的进度通知，避免把失败反馈排在较早发出的进度之前。
+859	return {	返回一份含错误内容及计时的执行结果，供后续阶段统一收尾。
+860	result: createErrorToolResult(error instanceof Error ? error.message : String(error)),	取出 Error.message 或转成字符串，把异常包装为工具错误结果。
+861	isError: true,	标记 isError 为真，表明这份输出来自异常分支。
+862	durationMs,	保留到失败时为止的实际耗时，让失败结果也可用于观察性能。
+863	};	右花括号与第 859 行配对，结束 executePreparedToolCall 返回的对象（含 result、isError、durationMs）。末尾分号结束这条声明或语句。
+864	} finally {	无论正常退出、抛错或提前返回，finally 中的清理都会运行。
+865	acceptingUpdates = false;	最终确保不再接收这项调用的任何进度更新。
+866	}	右花括号与第 864 行配对，结束 finally 清理代码块。
+867	}	右花括号与第 835 行配对，结束 executePreparedToolCall 的函数体。
+869	async function finalizeExecutedToolCall(	定义执行完成后的异步收尾函数，允许钩子调整最终反馈。
+870	currentContext: AgentContext,	把运行上下文带入后置阶段，钩子可结合当前会话考察工具输出。
+871	assistantMessage: AssistantMessage,	assistantMessage 是发起调用的整条助手回复，后置钩子可查看它的其他内容。
+872	prepared: PreparedToolCall,	prepared 保存执行前已确认的工具、调用及实参，便于后置钩子核对真实输入。
+873	executed: ExecutedToolCallOutcome,	executed 带来工具实际返回的正文、错误状态及执行耗时。
+874	config: ToolCallHooks,	config 提供可能存在的执行后钩子和相关配置。
+875	signal: AbortSignal | undefined,	将可选取消信号转交后置钩子，让它的异步工作感知取消。
+876	): Promise<FinalizedToolCallOutcome> {	此函数的 Promise 兑现后得到已应用钩子意见的最终调用状态。
+877	let result = executed.result;	将真实工具结果作为可覆盖的局部变量 result 的初值。
+878	let isError = executed.isError;	先采用执行阶段记录的错误标志，后置钩子有机会明确修改它。
+880	if (config.afterToolCall) {	检查是否配置 afterToolCall，没配置就直接保留原执行结果。
+881	try {	钩子本身也可能抛错，用 try 把异常纳入统一收尾路径。
+882	const afterResult = await config.afterToolCall(	调用并等待执行后钩子，用 afterResult 接住它对工具输出的修改意见。
+883	{	左花括号开始传给 config.afterToolCall 的对象（含 assistantMessage、toolCall、args）。
+884	assistantMessage,	钩子输入里保留原助手消息，以便追溯调用的起点。
+885	toolCall: prepared.toolCall,	传给钩子的 toolCall 来自准备阶段，带执行所对应的原始 ID。
+886	args: prepared.args,	将真实执行时使用的实参交给钩子，以便同结果对照。
+887	result,	钩子的 result 字段是工具当前给出的结果，尚未应用本次修改意见。
+888	isError,	钩子也能单独看到当前失败标志，作出决定时不需要从正文猜测。
+889	context: currentContext,	钩子上下文还附带这次运行的完整 currentContext。
+890	},	右花括号与第 883 行配对，结束传给 config.afterToolCall 的对象（含 assistantMessage、toolCall、args）。末尾逗号分隔列表中的项目。
+891	signal,	将取消信号作为钩子的第二个实参传入，允许异步收尾操作响应取消。
+892	);	右圆括号与第 882 行配对，结束 config.afterToolCall 的调用参数。末尾分号结束这条声明或语句。
+893	if (afterResult) {	只有钩子确实返回了修改意见才进入覆盖逻辑。
+894	// Structured content not replaced along with the content may no longer match it.	文本内容被钩子替换时，原先配套的结构化数据可能已经不再匹配。
+895	const structuredContent =	为最终要保留的机器可读内容计算一个独立的局部值。
+896	afterResult.structuredContent ?? (afterResult.content ? undefined : result.structuredContent);	优先采用新结构化值。未给新值但替换了正文就清空；两者均未变则沿用旧值。
+897	result = {	建立合并后的新结果对象，接下来用后置钩子指定的字段覆盖它。
+898	...result,	先把原结果展开到新对象，让钩子没有覆盖的字段得到保留。
+899	content: afterResult.content ?? result.content,	钩子明确提供 content 时整个替换正文内容数组，缺省时沿用原结果。
+900	details: afterResult.details ?? result.details,	钩子若给了 details，就整体替换原展示细节；缺省时仍保留旧值。
+901	usage: afterResult.usage ?? result.usage,	单独合并 usage，可以更新工具用量而不改正文或错误状态。
+902	terminate: afterResult.terminate ?? result.terminate,	单独合并 terminate，显式 false 也有效，避免错误保留原先的停止提示。
+903	};	右花括号与第 897 行配对，结束赋给 result 的对象（含 content、details、usage）。末尾分号结束这条声明或语句。
+904	if (structuredContent === undefined) delete result.structuredContent;	若计算出的结构化值不存在，就从结果对象上删除这个字段，防止留下过期值。
+905	else result.structuredContent = structuredContent;	有有效的结构化数据时则将它写回最终结果，供程序调用者读取。
+906	isError = afterResult.isError ?? isError;	允许钩子单独修改失败标志；未给 isError 时保留执行阶段的判断。
+907	}	右花括号与第 893 行配对，结束 if 分支（后置钩子确实返回了修改意见）。
+908	} catch (error) {	进入后置钩子的异常分支；原本成功的工具也可能因收尾失败而得到错误结果。
+909	result = createErrorToolResult(error instanceof Error ? error.message : String(error));	将钩子抛出的错误转换为新的可读工具结果，替换之前的 result。
+910	isError = true;	将最终状态标为失败，使返回给上层的状态与钩子异常一致。
+911	}	右花括号与第 908 行配对，结束 catch 异常处理块（异常变量 error）。
+912	}	右花括号与第 880 行配对，结束 if 分支（已经注册工具执行后的回调）。
+914	return {	以一个最终对象归拢原调用、修订后的反馈及计时并返回。
+915	toolCall: prepared.toolCall,	从准备阶段取回原始 toolCall，使后续结果仍关联此次调用。
+916	result,	返回经后置钩子处理后的工具结果。
+917	isError,	返回最终失败标记，反映执行和后置钩子两个阶段的结果。
+918	durationMs: executed.durationMs,	耗时取实际执行阶段的 durationMs，不把后置钩子等待时间混进去。
+919	};	右花括号与第 914 行配对，结束 finalizeExecutedToolCall 返回的对象（含 toolCall、result、isError）。末尾分号结束这条声明或语句。
+920	}	右花括号与第 876 行配对，结束 finalizeExecutedToolCall 的函数体。
+929	async function emitToolExecutionEnd(finalized: FinalizedToolCallOutcome, emit: AgentEventSink): Promise<void> {	此辅助函数只负责投递工具结束事件，等待后没有业务返回值。
+930	await emit({	将完整的结束事件交给 emit 并等待订阅者处理。
+931	type: "tool_execution_end",	事件类型 tool_execution_end 表示这一个工具调用已收尾。
+932	toolCallId: finalized.toolCall.id,	在结束事件里沿用原调用 ID，界面可与此前的开始事件配对。
+933	toolName: finalized.toolCall.name,	从原调用取出工具名，方便订阅者显示刚结束的是哪个工具。
+934	result: finalized.result,	将经过执行后钩子处理的结果放到事件里。
+935	isError: finalized.isError,	另给出明确的最终错误标志，UI 可据此展示成功或失败。
+936	...(finalized.durationMs === undefined ? {} : { durationMs: finalized.durationMs }),	通过条件对象展开，仅在有计时值时才附带 durationMs，耗时恰为 0 也会保留。
+937	});	右花括号与第 930 行配对，结束传给 emit 的对象（type 为 tool_execution_end）。右圆括号与第 930 行配对，结束 emit 的调用参数。
+938	}	右花括号与第 929 行配对，结束 emitToolExecutionEnd 的函数体。
+940	function createToolResultMessage(finalized: FinalizedToolCallOutcome): ToolResultMessage {	将内部的最终工具状态转换成可写入对话历史的工具结果消息。
+941	return {	返回一条供消息历史保存的记录，字段取自已收尾的调用。
+942	role: "toolResult",	指定历史消息角色为 toolResult，让模型适配器按工具结果序列化。
+943	toolCallId: finalized.toolCall.id,	复制原调用的 ID 到 toolCallId，下一次请求靠它配对。
+944	toolName: finalized.toolCall.name,	将原调用中的工具名记录到工具结果消息中。
+945	// Untyped tools (JS extensions) can return results without content; normalize	由 JavaScript 编写的扩展没有 TypeScript 接口约束，可能返回缺少 content 的对象。
+946	// so the null never enters session history or provider payloads.	在消息进入历史和厂商请求前要规范化内容，避免空值继续传播。
+947	content: finalized.result.content ?? [],	真实结果含 content 就使用它，null 或 undefined 则写入空内容数组。
+948	details: finalized.result.details,	将用于界面或日志的附加 details 随结果存进历史。
+949	usage: finalized.result.usage,	记录工具执行自身报告的 usage，用量缺失时该字段可无值。
+950	isError: finalized.isError,	把最终失败标志带入消息，使后续消费历史的代码也知道执行状态。
+951	...(finalized.durationMs === undefined ? {} : { durationMs: finalized.durationMs }),	仅在实际有计时数据时把毫秒数写到这条消息上。
+952	timestamp: Date.now(),	用 Date.now() 记录结果消息创建时的 Unix 毫秒时间戳。
+953	};	右花括号与第 941 行配对，结束 createToolResultMessage 返回的对象（role 为 toolResult）。末尾分号结束这条声明或语句。
+954	}	右花括号与第 940 行配对，结束 createToolResultMessage 的函数体。
+
+@ packages/agent/src/agent.ts
+149	class PendingMessageQueue {	定义待发消息队列，Agent 用这种对象分别存插话和后续任务。
+150	private messages: AgentMessage[] = [];	私有数组保存尚未交付的消息；新队列从空数组开始。
+151	public mode: QueueMode;	公开的 mode 决定读取时一次取一条还是全部取走。
+153	constructor(mode: QueueMode) {	定义队列构造函数，新建实例时需要传入交付模式。
+154	this.mode = mode;	将构造参数保存到当前对象的 mode，后续 peek 按它决定每次取多少条。
+155	}	右花括号与第 153 行配对，结束构造函数的实现。
+157	enqueue(message: AgentMessage): void {	定义入队方法，要求传入一条 AgentMessage，void 表示没有可用返回值。
+158	this.messages.push(message);	在内部数组末尾追加消息，保留输入的先后顺序。
+159	}	右花括号与第 157 行配对，结束 enqueue 的函数体。
+161	hasItems(): boolean {	定义布尔查询方法，调用者可只问“有没有”，无需取出实际消息。
+162	return this.messages.length > 0;	只要内部消息数组长度大于零就返回真，队列状态没有变化。
+163	}	右花括号与第 161 行配对，结束 hasItems 的函数体。
+165	peek(): AgentMessage[] {	peek 返回一个消息数组，同时承诺仅查看队首而不消费消息。
+166	if (this.mode === "all") return this.messages.slice();	all 模式用 slice() 浅复制整个数组，让调用者得到全部待发消息。
+167	const first = this.messages[0];	在非 all 模式取出下标 0 的首项，空数组会得到 undefined。
+168	return first ? [first] : [];	三元表达式在有首项时返回只含它的数组，队列空时返回空数组。
+169	}	右花括号与第 165 行配对，结束 peek 的函数体。
+171	drain(): AgentMessage[] {	drain 是会消耗队列的读取方法，返回这次实际移出的消息列表。
+172	const drained = this.peek();	先复用 peek 按当前模式选出本次交付项，结果稍后用于裁剪原队列。
+173	this.messages = this.messages.slice(drained.length);	用 slice 从已取条数开始截出剩余部分，更新队列后这些消息就不会再次交付。
+174	return drained;	返回刚刚移出的消息，数组顺序仍是入队顺序。
+175	}	右花括号与第 171 行配对，结束 drain 的函数体。
+354	/**	从这里开始文档注释，说明 waitForIdle 怎样等待运行及监听器完成。
+355	* Resolve when the current run and all awaited event listeners have finished.	空闲的判据包含本次运行和所有由运行等待的监听器都结束。
+356	*	这一行在文档注释里分段，前后文字都属于对 waitForIdle 的说明，不影响执行。
+357	* This resolves after `agent_end` listeners settle.	即使已发出 agent_end，仍需等该事件的异步监听函数处理完才能变为空闲。
+358	*/	到这里结束对 waitForIdle 的文档注释，下一行开始相应声明。
+359	waitForIdle(): Promise<void> {	waitForIdle 返回无结果值的 Promise，调用者 await 的目的是等待运行状态变化。
+360	return this.activeRun?.promise ?? Promise.resolve();	正有运行就返回其完成 Promise，若当前空闲则用已完成的 Promise.resolve() 立即满足等待。
+361	}	右花括号与第 359 行配对，结束 waitForIdle 的函数体。
+395	throw new Error("Agent is already processing. Wait for completion before continuing.");	当前已有运行时拒绝继续历史，避免两个循环同时推进同一段会话。
+396	}	右花括号与第 394 行配对，结束 if 分支（同一个 Agent 上已经存在活动运行）。
+398	const lastMessage = this._state.messages[this._state.messages.length - 1];	普通数组末项下标是长度减一，用这个位置取最后一条历史消息。
+399	if (!lastMessage || this._state.messages.every((message) => message.role === "system")) {	空历史，或 every 判断整段历史只有系统消息，均不足以构成可继续的对话。
+400	throw new Error("No messages to continue from");	因为缺少可接续输入而抛出异常，在重新请求模型之前就停止。
+401	}	右花括号与第 399 行配对，结束 if 分支（没有最后一条消息，或历史中的每条消息都是系统消息）。
+403	if (lastMessage.role === "assistant") {	如果最后说话的已经是助手，需要有新的待发输入才可继续。
+404	const queuedSteering = this.steeringQueue.drain();	优先用 drain 取出插话消息，已取出的项会从 steeringQueue 移走。
+405	if (queuedSteering.length > 0) {	检查返回的数组非空，只有真的取得插话才以它开启下一次运行。
+406	await this.runPromptMessages(queuedSteering, { skipInitialSteeringPoll: true });	以刚取得的插话发起运行，跳过开头的额外取队列操作，避免一轮取两次。
+407	return;	该次插话运行已处理完，直接返回以免继续误取 follow-up 消息。
+408	}	右花括号与第 405 行配对，结束 if 分支（插话队列里确实有新消息）。
+410	const queuedFollowUps = this.followUpQueue.drain();	没有优先插话时再消费 followUpQueue，取得排在其后的追加任务。
+411	if (queuedFollowUps.length > 0) {	后续任务数组至少有一条时才启动新运行。
+412	await this.runPromptMessages(queuedFollowUps);	将这批后续任务作为起始消息发给运行函数，并等待该运行结束。
+413	return;	完成追加任务后退出当前方法，不再落到下面拒绝空续跑的异常分支。
+414	}	右花括号与第 411 行配对，结束 if 分支（后续任务队列里确实有新消息）。
+416	throw new Error("Cannot continue from message role: assistant");	两个队列都没有输入时拒绝从助手的最终消息继续，以免无依据地再问模型。
+417	}	右花括号与第 403 行配对，结束 if 分支（历史中最后一条是助手消息）。
+419	await this.runContinuation();	若末条消息允许直接续接，调用内部继续函数从已有上下文再运行。
+420	}	右花括号与第 393 行配对，结束 continue 的函数体。
+517	private async runWithLifecycle(executor: (signal: AbortSignal) => Promise<void>): Promise<void> {	这个私有异步包装器管理一次运行的生命周期；executor 是接收取消信号、返回 Promise 的工作函数。
+518	if (this.activeRun) {	activeRun 有值表明同一 Agent 上还有一轮未完成，不能重复启动。
+519	throw new Error("Agent is already processing.");	抛错通知调用方等待已有运行，以免两次工作并发修改同一份状态。
+520	}	右花括号与第 518 行配对，结束 if 分支（同一个 Agent 上已经存在活动运行）。
+522	const abortController = new AbortController();	为本次运行新建取消控制器，稍后把它的 signal 传入 executor。
+523	let resolvePromise = () => {};	声明一个可重新赋值的函数变量，先给空函数，下一步会换成真正的完成函数。
+524	const promise = new Promise<void>((resolve) => {	构造一个不携带结果值的 Promise，构造器立即调用箭头函数并传入属于该 Promise 的 resolve。
+525	resolvePromise = resolve;	保存收到的 resolve 函数供收尾时调用，此处的赋值不会让 Promise 提前完成。
+526	});	右花括号与第 524 行配对，结束 Promise 的回调体。右圆括号与第 524 行配对，结束 new Promise 的构造参数。
+527	this.activeRun = { promise, resolve: resolvePromise, abortController };	把等待对象、完成函数和取消控制器装进 activeRun，等待和取消都对应这一次工作。
+529	this._state.isStreaming = true;	设置运行中标记，让调用方知道当前 Agent 正忙。
+530	this._state.streamingMessage = undefined;	清除上一轮留下的流式消息引用，这次运行暂时还没有接收到新内容。
+531	this._state.errorMessage = undefined;	清掉上一轮的错误说明，新一次执行若出错才会重新写入。
+533	try {	将用户传入的执行函数置于异常处理范围内，保证失败也会进入收尾。
+534	await executor(abortController.signal);	把本次控制器的 signal 交给实际工作函数，并等待这件工作完成。
+535	} catch (error) {	捕获执行函数抛出的异常，供专门的运行失败处理逻辑使用。
+536	await this.handleRunFailure(error, abortController.signal.aborted);	失败处理同时取得异常值及取消标志，使助手错误消息能区分异常和用户中止。
+537	} finally {	finally 表示无论执行成功还是失败都必须进入后续收尾。
+560	private finishRun(): void {	定义统一的运行收尾方法，只更新对象状态，没有返回数据。
+561	this._state.isStreaming = false;	把 isStreaming 设回 false，表示这次运行已经退出活跃状态。
+562	this._state.streamingMessage = undefined;	清空当前流式助手消息，界面接下来应读取已完成的消息记录。
+563	this._state.pendingToolCalls = new Set<string>();	重新建立空的字符串集合，去掉本次仍登记为待完成的工具调用 ID。
+564	this.activeRun?.resolve();	若活动运行还在，调用先前保存的完成函数，唤醒等待这次空闲的调用方。
+565	this.activeRun = undefined;	清除活动运行引用，下一次输入可以开启新的生命周期。
+566	}	右花括号与第 560 行配对，结束 finishRun 的函数体。
+615	const signal = this.activeRun?.abortController.signal;	从当前运行的控制器取出 signal，与同一条事件一起传给订阅者。
+616	if (!signal) {	若取不到 signal，说明发送事件时没有相应的活动运行。
+617	throw new Error("Agent listener invoked outside active run");	抛出生命周期错误，指出监听器被安排在一次活动运行之外。
+618	}	右花括号与第 616 行配对，结束 if 分支（当前没有活动运行的取消信号）。
+619	for (const listener of this.listeners) {	遍历已经注册在当前 Agent 的监听函数，每次取出其中一个。
+620	await listener(event, signal);	将同一事件和运行的 signal 传给该监听器，并等它返回后才调用下一个。
+621	}	右花括号与第 619 行配对，结束从 this.listeners 逐项取出 listener 的循环体。
+
+@ packages/agent/src/types.ts
+319	/**	从这里开始文档注释，说明 beforeToolCall 怎样在执行前拦截或取消工具调用。
+320	* Called before a tool is executed, after arguments have been validated.	执行前钩子位于参数已经校验、实际工具尚未被调用的阶段。
+321	*	这一行在文档注释里分段，前后文字都属于对 beforeToolCall 的说明，不影响执行。
+322	* Return `{ block: true }` to prevent execution. The loop emits an error tool result instead.	前置钩子返回 block: true 会阻止实际执行，循环改为产生可反馈给模型的错误结果。
+323	* A blocked result can also set `terminate: true` to participate in the batch early-termination rule.	被拦截的那一项也可附带 terminate，参与对整批工具是否提前停止的判断。
+324	* The hook receives the agent abort signal and is responsible for honoring it.	传入取消信号只是通知，钩子的实际操作需要主动响应它。
+325	*/	到这里结束对 beforeToolCall 的文档注释，下一行开始相应声明。
+326	beforeToolCall?: (context: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>;	问号使钩子可省略；若存在，接收调用上下文与可选取消信号，异步返回拦截意见或 undefined。
+328	/**	从这里开始文档注释，说明 afterToolCall 能替换哪些执行结果字段。
+329	* Called after a tool finishes executing, before `tool_execution_end` and tool-result message events are emitted.	执行后钩子能观察实际结果，其时机早于工具结束事件和工具消息事件。
+330	*	这一行在文档注释里分段，前后文字都属于对 afterToolCall 的说明，不影响执行。
+331	* Return an `AfterToolCallResult` to override parts of the executed tool result:	执行后钩子可返回覆盖对象，用它选择性修订真实工具已给出的结果。
+332	* - `content` replaces the full content array	覆盖项 content 会整体替换原内容块数组，不是逐块追加。
+333	* - `details` replaces the full details payload	提供 details 时会整体替换原来的展示或记录细节。
+334	* - `isError` replaces the error flag	提供 isError 可以改变最终错误标志，无需从正文推测状态。
+335	* - `usage` replaces the tool result usage	提供 usage 会用新的统计覆盖这项工具执行的原用量。
+336	* - `terminate` replaces the early-termination hint	提供 terminate 可以改写这项工具对整批提前终止的意见。
+337	*	这一行在文档注释里分段，前后文字都属于对 afterToolCall 的说明，不影响执行。
+338	* Any omitted fields keep their original values. No deep merge is performed.	没给的字段保留原值，给出的对象字段按整体替换，不做层层合并。
+339	* The hook receives the agent abort signal and is responsible for honoring it.	取消信号会传进执行后钩子，钩子的实际代码需要自行检查或订阅它。
+340	*/	到这里结束对 afterToolCall 的文档注释，下一行开始相应声明。
+341	afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;	定义可选的异步执行后回调；它可以返回覆盖字段，也可以不修改结果。
+423	/** Final or partial result produced by a tool. */	同一工具结果结构既可表示中途更新，也可表示执行完成后的最终结果。
+424	export interface AgentToolResult<T = JsonValue | undefined> {	导出带泛型的结果接口；T 约束 details 的形状，不传时采用 JSON 值或 undefined。
+425	/** Text or image content returned to the model. */	说明 content 的读者是模型，工具可返回可读文字或图像块。
+426	content: (TextContent | ImageContent)[];	声明 content 为数组，每项是 TextContent 或 ImageContent，允许两种类型混合。
+427	/** Arbitrary structured details for logs or UI rendering. */	说明 details 装的是日志和 UI 所需的结构化信息，可以独立于模型正文组织。
+428	details: T;	details 的类型由这项工具声明的泛型 T 决定。
+429	/**	从这里开始文档注释，说明 structuredContent 供程序读取的结果格式。
+430	* Machine-readable result matching the tool's `outputSchema`, for programmatic callers. Not sent	程序调用者可取得与工具 outputSchema 对应的结构化输出。
+431	* to the model; `content` remains the model-facing result.	机器可读结构化数据单独保存，真正进入模型上下文的是 content。
+432	*/	到这里结束对 structuredContent 的文档注释，下一行开始相应声明。
+433	structuredContent?: JsonValue;	问号使 structuredContent 成为可选项；若提供，其值必须可表示为 JSON。
+434	/** Usage from the final tool execution itself, if available. Not used for main LLM context accounting. */	工具自身如能报告用量，可留在其结果里，不计入主模型上下文的统计。
+435	usage?: Usage;	声明可选的 usage 字段，采用统一 Usage 结构保存本次工具用量。
+436	/**	从这里开始文档注释，说明 isError 怎样标记执行失败。
+437	* Report a failure without throwing. The model sees `content` as an error result, like a thrown	工具可返回错误标记来报告失败而不抛异常，模型仍会收到错误反馈。
+438	* error, but `details` and `structuredContent` are kept for the UI and programmatic callers.	用返回值报告失败时可保留 details、structuredContent 供界面或其他程序检查。
+439	*/	到这里结束对 isError 的文档注释，下一行开始相应声明。
+440	isError?: boolean;	可选的布尔字段 isError 表达工具处理是否失败。
+441	/**	从这里开始文档注释，说明 terminate 怎样参与整批工具的结束判断。
+442	* Hint that the agent should stop after the current tool batch.	工具可以表示它希望 Agent 在当前批次结束后就停止。
+443	* Early termination only happens when every finalized tool result in the batch sets this to true.	整个批次提前结束的条件是每项最终结果都同意停止。
+444	*/	到这里结束对 terminate 的文档注释，下一行开始相应声明。
+445	terminate?: boolean;	terminate 可缺省，有这个提示时由循环在批次完成后综合判断。
+446	}	右花括号与第 424 行配对，结束 AgentToolResult 接口的字段与方法声明。
+478	export interface AgentTool<TParameters extends object = object, TDetails = any> extends Tool<TParameters> {	AgentTool 继承模型可见的 Tool 说明，再增加执行能力；TParameters 受 object 约束，TDetails 描述展示细节。
+479	/** Human-readable label for UI display. */	label 供界面向人展示，和调用协议中的注册名称各有用途。
+480	label: string;	工具必须提供字符串形式的 label，供 UI 直接显示。
+481	/**	从这里开始文档注释，说明 prepareArguments 如何在模式校验前整理原始参数。
+482	* Optional compatibility shim for raw tool-call arguments before schema validation.	在正式模式校验前，工具可先转换外部传来的原始参数以兼容不同输入形式。
+483	* Must return an object that matches `TParameters`.	参数准备函数给出的对象仍须符合该工具的 TParameters，后续会再校验。
+484	*/	到这里结束对 prepareArguments 的文档注释，下一行开始相应声明。
+485	prepareArguments?: (args: unknown) => AgentToolParams<TParameters>;	可选函数接受 unknown 输入，返回该工具参数类型推导出的对象，箭头描述函数签名。
+486	/**	从这里开始文档注释，说明 outputSchema 对成功工具结果的约束。
+487	* JSON Schema of `structuredContent` in successful results. Tools that declare it should always	outputSchema 描述成功结果中 structuredContent 应遵循的 JSON 模式。
+488	* set `structuredContent`.	工具若声明输出模式，成功执行时就应同时填入相应的结构化结果。
+489	*/	到这里结束对 outputSchema 的文档注释，下一行开始相应声明。
+490	outputSchema?: object;	可选的 outputSchema 以对象保存规则，未提供时没有声明这份模式。
+491	/**	从这里开始文档注释，说明 execute 如何表达执行成功或失败。
+492	* Execute the tool call. Throw on failure, or return a result with `isError: true`; do not only	execute 的失败可以抛异常，也可返回 isError: true，二者都能让调用方识别。
+493	* describe the failure in `content`.	只在 content 里写“失败”无法替代错误标志，循环会按结构化状态判断。
+494	*/	到这里结束对 execute 的文档注释，下一行开始相应声明。
+495	execute: (	execute 属性本身是一个函数，下面依次列出它接收的参数及返回类型。
+496	toolCallId: string,	第一个实参是这一次具体请求的字符串 ID，供工具把更新对应到原调用。
+497	params: AgentToolParams<TParameters>,	params 的形状由工具的参数模式决定，是通过验证后交给工具的输入。
+498	signal?: AbortSignal,	可选 signal 用来通知工具当前运行已取消，工具需主动处理它。
+499	onUpdate?: AgentToolUpdateCallback<TDetails>,	可选 onUpdate 供工具发送中间结果，回调里的细节类型沿用 TDetails。
+500	) => Promise<AgentToolResult<TDetails>>;	函数返回 Promise，等待后取得带 TDetails 类型的工具结果。
+501	/** Recovery policy for an effect whose durable intent exists but whose outcome is unknown. */	已记下持久化的执行意图却没有确认结果时，需要一项决定是否重新执行的恢复策略。
+502	replay?: "never" | "safe";	replay 只能选择 never 或 safe，也可省略；safe 声明该工具允许安全重放。
+503	/**	从这里开始文档注释，说明 executionMode 对串行或并行执行的影响。
+504	* Per-tool execution mode override.	单个工具可声明自己的执行模式，让批次调度时看到它的特殊要求。
+505	* - "sequential": this tool must execute one at a time with other tool calls.	sequential 声明该工具需与批次中其余调用错开，避免同时运行。
+506	* - "parallel": this tool can execute concurrently with other tool calls.	parallel 表明这个工具允许与别的工具并行，仍由批次调度决定实际次序。
+507	*	这一行在文档注释里分段，前后文字都属于对 executionMode 的说明，不影响执行。
+508	* If omitted, the default execution mode applies.	省略单工具执行模式时，调度器按默认配置执行。
+509	*/	到这里结束对 executionMode 的文档注释，下一行开始相应声明。
+510	executionMode?: ToolExecutionMode;	用可选的 executionMode 字段接收工具级调度策略。
+511	}	右花括号与第 478 行配对，结束 AgentTool 接口的字段与方法声明。
+528	export type AgentEvent =	为所有 Agent 事件定义联合类型，监听器可用 type 将它们分开处理。
+529	// Agent lifecycle	接下来两种事件描述整次运行的开始和结束。
+530	| { type: "agent_start" }	agent_start 是运行开始信号；这个联合成员不需要附带消息数据。
+531	| { type: "agent_end"; messages: AgentMessage[] }	agent_end 事件带本次运行产生的消息数组，订阅者可读取整次结果。
+532	// Turn lifecycle - a turn is one assistant response + any tool calls/results	一次 turn 包含一条助手回复，以及这条回复触发的工具执行和结果。
+533	| { type: "turn_start" }	turn_start 表示一轮开始，便于界面区分同一运行内的不同轮次。
+534	| { type: "turn_end"; message: AgentMessage; toolResults: ToolResultMessage[] }	turn_end 同时携带该轮消息和工具结果数组，订阅者可据此汇总这一轮。
+535	// Message lifecycle - emitted for system, user, assistant, and toolResult messages	消息事件覆盖系统、用户、助手以及工具结果四种消息来源。
+536	| { type: "message_start"; message: AgentMessage }	message_start 带上刚开始处理的 AgentMessage，让订阅者识别消息角色。
+537	// Only emitted for assistant messages during streaming	增量更新只用于流式生成中的助手消息，其他角色不会在这里逐字更新。
+538	| { type: "message_update"; message: AgentMessage; assistantMessageEvent: AssistantMessageEvent }	message_update 既带当前消息快照，也带本次 assistantMessageEvent 增量。
+539	| { type: "message_end"; message: AgentMessage }	message_end 给出已结束的那条消息。
+540	// Tool execution lifecycle	下面定义实际工具处理阶段的事件，独立于消息本身的开始和结束。
+541	| { type: "tool_execution_start"; toolCallId: string; toolName: string; args: any }	工具开始事件给出调用 ID、工具名和参数，可在界面建立这一项任务。
+542	| { type: "tool_execution_update"; toolCallId: string; toolName: string; args: any; partialResult: any }	工具更新事件沿用调用标识，并以 partialResult 携带此次新增进度。
+543	| {	竖线给 AgentEvent 增加一个联合分支。左花括号开始定义 tool_execution_end 事件携带的字段。
+544	type: "tool_execution_end";	这个联合成员的 type 固定为 tool_execution_end，标示工具处理结束。
+545	toolCallId: string;	结束事件的 toolCallId 指向原始工具请求，供订阅者与开始事件匹配。
+546	toolName: string;	toolName 让订阅者知道结束的是哪个工具的调用。
+547	result: any;	result 保存已得到的工具结果；接口用 any 兼容各工具各异的输出。
+548	isError: boolean;	强制附带布尔 isError，使订阅者能直接判断此次调用是否失败。
+549	/** Milliseconds `execute()` took, measured with a monotonic clock; absent when the tool did not run. */	duration 计量 execute 实际运行的毫秒数；工具未真正执行时可以没有该值。
+550	durationMs?: number;	可选数字 durationMs 保存单调时钟测得的耗时，和绝对时间戳是不同的数据。
+551	};	右花括号与第 543 行配对，结束联合类型中的对象分支（含 type、toolCallId、toolName）。末尾分号结束这条声明或语句。
+
+@ packages/agent/test/agent.test.ts
+374	let listenerFinished = false;	用布尔值记录最后一个监听函数是否已经做完，初值表示尚未完成。
+375	agent.subscribe(async (event) => {	给 Agent 注册一个异步订阅函数，测试借此控制收到事件后的处理时机。
+376	if (event.type === "agent_end") {	只有整次运行结束事件会进入测试的阻塞分支，其他事件直接处理完。
+377	await barrier.promise;	让订阅者暂停在测试可控制的屏障上，模拟尚未完成的异步保存等工作。
+378	listenerFinished = true;	从屏障恢复后才把监听器标为已完成，测试可据此校验实际顺序。
+379	}	右花括号与第 376 行配对，结束 if 分支（当前事件标记低层运行 agent_end）。
+380	});	右花括号与第 375 行配对，结束 agent.subscribe 的回调体。右圆括号与第 375 行配对，结束 agent.subscribe 的调用参数。
+382	let promptResolved = false;	建立另一个独立标志，专门检测调用 prompt 的一方是否已获得完成通知。
+383	const promptPromise = agent.prompt("hello").then(() => {	启动 hello 这次提问，将 prompt 完成时的回调挂在返回的 Promise 上。
+384	promptResolved = true;	回调把 promptResolved 改为真，记录提问方已经收到完成通知。
+385	});	右花括号与第 383 行配对，结束 agent.prompt(…).then 的回调体。右圆括号与第 383 行配对，结束 agent.prompt(…).then 的调用参数。
+387	await new Promise((resolve) => setTimeout(resolve, 10));	等定时器交还执行权，给被测的异步流程一个机会推进到阻塞点。
+388	expect(promptResolved).toBe(false);	第一个断言检查：屏障未打开时，prompt 仍不应已完成。
+389	expect(listenerFinished).toBe(false);	第二个断言直接验证订阅者还没从屏障后面的代码返回。
+390	expect(agent.state.isStreaming).toBe(true);	此时 Agent 仍应对外显示运行中，避免过早呈现空闲状态。
+392	barrier.resolve();	测试主动完成等待屏障，让 agent_end 订阅者可以继续运行。
+393	await promptPromise;	等刚才发起的 prompt 全部收尾，再检查结果，避免竞态。
+395	expect(listenerFinished).toBe(true);	此时订阅者标志必须为真，证明它已走到屏障之后。
+396	expect(promptResolved).toBe(true);	此时 prompt 的 then 回调也应已执行，提问方已经收到完成通知。
+397	expect(agent.state.isStreaming).toBe(false);	最后确认 Agent 已清除 isStreaming，回到空闲状态。
+412	agent.subscribe(async (event) => {	新测试注册异步监听器，这次用它控制助手消息结束时的处理进度。
+413	if (event.type === "message_end" && event.message.role === "assistant") {	同时要求事件为 message_end 且消息角色为 assistant，避免阻塞其他消息。
+414	await barrier.promise;	在助手消息已经结束时仍等待屏障，检查这段等待会不会影响整体空闲判断。
+415	}	右花括号与第 413 行配对，结束 if 分支（收到的是助手消息的 message_end）。
+416	});	右花括号与第 412 行配对，结束 agent.subscribe 的回调体。右圆括号与第 412 行配对，结束 agent.subscribe 的调用参数。
+418	const promptPromise = agent.prompt("hello");	启动一次提问，先把它的 Promise 留在手里，使测试有机会同时观察空闲状态。
+419	let idleResolved = false;	初始设置 idleResolved 为假，单独跟踪等待空闲的调用方。
+420	const idlePromise = agent.waitForIdle().then(() => {	调用 waitForIdle，等它完成后才会执行后面的 then 回调。
+421	idleResolved = true;	在 then 中将标志置真，说明空闲通知已经实际送达。
+422	});	右花括号与第 420 行配对，结束 agent.waitForIdle(…).then 的回调体。右圆括号与第 420 行配对，结束 agent.waitForIdle(…).then 的调用参数。
+424	await new Promise((resolve) => setTimeout(resolve, 10));	用定时器暂时让出执行权，此时助手消息的订阅者仍被屏障挡住。
+425	expect(idleResolved).toBe(false);	屏障未开时检查等待空闲的 Promise 仍未兑现。
+426	expect(agent.state.isStreaming).toBe(true);	即使助手消息结束事件已到达，此时 Agent 仍然标为运行中。
+428	barrier.resolve();	主动完成屏障，让助手消息的异步订阅者恢复。
+429	await Promise.all([promptPromise, idlePromise]);	用 Promise.all 等待提问和空闲通知两件事都结束后再做断言。
+431	expect(idleResolved).toBe(true);	检查 waitForIdle 的完成回调确实已经执行。
+432	expect(agent.state.isStreaming).toBe(false);	检查运行中标志最终恢复为假，吻合空闲通知。
+
+@ packages/ai/src/api/anthropic-messages.ts
+85	function getCacheControl(	定义辅助函数，决定当前 Anthropic 请求应该发送什么提示缓存标记。
+86	model: Model<"anthropic-messages">,	模型参数只接收标记为 anthropic-messages 的模型描述，稍后从中检查缓存能力。
+87	cacheRetention?: CacheRetention,	问号表示调用者可以省略缓存保留策略，让函数从其他配置确定。
+88	env?: ProviderEnv,	env 可选，提供商环境配置是解析默认缓存策略时的另一处输入。
+89	): { retention: CacheRetention; cacheControl?: CacheControlEphemeral } {	返回值始终说明最终保留策略；只有启用缓存时才可能带 cacheControl。
+90	const retention = resolveCacheRetention(cacheRetention, env);	综合调用方参数和环境配置，先确定本次生效的保留策略。
+91	if (retention === "none") {	检查最终生效的保留策略是否明确要求关闭提示缓存。
+92	return { retention };	禁用时直接返回保留策略，返回对象里不会有可发往 API 的 cacheControl 字段。
+93	}	右花括号与第 91 行配对，结束 if 分支（有效缓存策略是 none）。
+94	const ttl = retention === "long" && getAnthropicCompat(model).supportsLongCacheRetention ? "1h" : undefined;	只有要求长缓存且目标模型支持时才写一小时的 TTL，否则不指定时长。
+95	return {	在启用缓存的路径上，准备返回既含本地策略也含协议缓存标记的对象。
+96	retention,	把最终解析的 retention 单独返回，供调用方查看本次实际生效的设置。
+97	cacheControl: { type: "ephemeral", ...(ttl && { ttl }) },	服务端标记使用 ephemeral；对象展开只在 ttl 有值时才附加时长属性。
+98	};	右花括号与第 95 行配对，结束 getCacheControl 返回的对象（含 retention、cacheControl）。末尾分号结束这条声明或语句。
+99	}	右花括号与第 89 行配对，结束 getCacheControl 的函数体。
+477	async function* iterateSseMessages(	async function* 表示异步生成器，可以边读网络字节边产出完整 SSE 事件。
+478	body: ReadableStream<Uint8Array>,	body 是 HTTP 响应体字节流，每次读取可能只得到消息的一部分。
+479	signal?: AbortSignal,	可选 signal 让调用者在流还没有读完时通知迭代器取消。
+480	): AsyncGenerator<ServerSentEvent> {	返回异步生成器；消费者可以用 for await 逐条取得 ServerSentEvent。
+481	const reader = body.getReader();	从响应体取得读取器，后续通过它逐块等待网络数据。
+482	const decoder = new TextDecoder();	创建有状态的 UTF-8 解码器，以便处理跨字节块的字符。
+483	const state: SseDecoderState = { event: null, data: [], raw: [] };	准备一条 SSE 事件的累积状态，分别跟踪事件名、数据行和原始行。
+484	let buffer = "";	用字符串缓冲区保存尚未消费完的行，包括只有半行的情况。
+486	try {	用 try 包住网络读取，使正常离开或发生错误时都能在 finally 释放读锁。
+487	while (true) {	持续读下一块响应，结束条件由读取结果的 done 和取消检查决定。
+488	if (signal?.aborted) {	读下一块前检查信号，?. 使没有传入 signal 的情况也可正常继续。
+489	throw new Error("Request was aborted");	发现中止时直接抛出异常，让上层把此次流式响应标为失败或取消。
+490	}	右花括号与第 488 行配对，结束 if 分支（取消信号已被触发）。
+492	const { value, done } = await reader.read();	解构 await reader.read() 的结果，value 是本块字节，done 表示响应体已经读尽。
+493	if (done) {	reader 报告 done 表示响应体不再有新的字节块。
+494	break;	跳出读网络的循环，转到末尾缓冲的解码与收尾。
+495	}	右花括号与第 493 行配对，结束 if 分支（数据流读取器报告已经到达末尾）。
+497	buffer += decoder.decode(value, { stream: true });	将新字节解成文本追加到缓冲；stream: true 保留本块末尾未凑齐的 UTF-8 字节。
+498	let consumed = consumeLine(buffer);	在文本缓冲区中尝试切出第一条完整行，同时保留它后面的部分。
+499	while (consumed) {	只要还有能切出的完整行，继续在这块缓存上循环，无需立刻读取网络。
+500	buffer = consumed.rest;	把 buffer 替换成已取行后面的余串，避免同一行被反复处理。
+501	const event = decodeSseLine(consumed.line, state);	用当前行更新 SSE 状态；只有事件边界已到才可能拿到一条完整事件。
+502	if (event) {	检查 decodeSseLine 是否真的产生了一个事件，普通数据行可能还需继续积累。
+503	yield event;	yield 暂停生成器并把完整事件交给外层异步迭代者。
+504	}	右花括号与第 502 行配对，结束 if 分支（当前行已经拼成一条完整 SSE 事件）。
+505	consumed = consumeLine(buffer);	继续检查缓冲区剩余部分，单个网络块里可能还有更多行。
+506	}	右花括号与第 499 行配对，结束以 consumed 为继续条件的 while 循环体。
+507	}	右花括号与第 487 行配对，结束以 true 为继续条件的 while 循环体。
+509	buffer += decoder.decode();	最后一次不传字节地调用 decode()，将解码器内部剩余的字符输出到缓冲。
+510	let consumed = consumeLine(buffer);	字节流结束后再从缓冲区取一行，处理解码器最后吐出的字符。
+511	while (consumed) {	只要此时仍有完整行，就重复末尾行的解析步骤。
+512	buffer = consumed.rest;	把末尾缓冲更新为这一次切分后尚未消费的字符。
+513	const event = decodeSseLine(consumed.line, state);	将流尾切出的这一行交给同一个 SSE 状态机解码。
+514	if (event) {	检查处理末尾完整行是否产生了一条可交付的事件。
+515	yield event;	将这条流尾事件产出，和普通网络块中的事件走同一消费接口。
+516	}	右花括号与第 514 行配对，结束 if 分支（当前行已经拼成一条完整 SSE 事件）。
+517	consumed = consumeLine(buffer);	从剩余字符串取下一行，避免遗漏最后一块里的第二条及后续数据。
+518	}	右花括号与第 511 行配对，结束以 consumed 为继续条件的 while 循环体。
+520	if (buffer.length > 0) {	还有没有行终止符的一截文本时，不能简单从函数返回而丢弃它。
+521	const event = decodeSseLine(buffer, state);	把残留文本当作最后一行交给 decodeSseLine，而不是再等一个不会到来的换行。
+522	if (event) {	判断最后这段文本是否使 SSE 状态机得到一条完整事件。
+523	yield event;	如果最后半行处理后事件已完整，仍将其交给消费者。
+524	}	右花括号与第 522 行配对，结束 if 分支（当前行已经拼成一条完整 SSE 事件）。
+525	}	右花括号与第 520 行配对，结束 if 分支（文本缓冲区在流尾仍留有字符）。
+527	const trailingEvent = flushSseEvent(state);	强制尝试提交累积的 SSE 状态，取出可能尚未由空行触发的尾部事件。
+528	if (trailingEvent) {	只有缓存里确实留有可提交的 trailingEvent 才产出。
+529	yield trailingEvent;	把最后一条事件送给外层，之后生成器即可结束。
+530	}	右花括号与第 528 行配对，结束 if 分支（流末尾还留有一条要投递的事件）。
+531	} finally {	无论成功、出错还是调用者停止迭代，都执行最后的读取器清理。
+532	reader.releaseLock();	释放读取器对响应体的锁，避免读流对象在退出后仍被占用。
+533	}	右花括号与第 531 行配对，结束 finally 清理代码块。
+534	}	右花括号与第 480 行配对，结束 iterateSseMessages 的函数体。
+756	} else if (event.content_block.type === "tool_use") {	当 Anthropic 新开的是 tool_use 块，切到内部工具请求的构造分支。
+757	output.content.push({	在正在增长的助手消息中追加一个内容块，此时工具参数可能还未到齐。
+758	type: "toolCall",	将厂商的 tool_use 转成 Pi 的 toolCall 判别值，循环据此识别工具请求。
+759	id: event.content_block.id,	原样保存该服务端事件里的调用 ID，后续工具结果靠它关联。
+760	name: isOAuth	给 name 赋值前先看当前请求是否走 OAuth 工具名映射。
+761	? fromClaudeCodeName(event.content_block.name, currentTools)	如果走 OAuth 映射，用当前工具清单把 Claude Code 形式的名字还原到本地名称。
+762	: event.content_block.name,	其他认证路径直接沿用这一事件里的工具名称。
+763	arguments: (event.content_block.input as Record<string, any>) ?? {},	将初始 input 当作键值对象；as 只是静态类型断言，实际值缺失时用空对象。
+764	});	右花括号与第 757 行配对，结束传给 output.content.push 的对象（type 为 toolCall）。右圆括号与第 757 行配对，结束 output.content.push 的调用参数。
+765	openBlocks.set(event.index, {	用服务端的事件 index 作为键建立开放块记录，后面的增量可找到同一个调用。
+766	contentIndex: output.content.length - 1,	记录新块在内部 content 数组中的位置，数组从零开始所以是长度减一。
+767	arguments: new ToolCallArgumentsStream(),	为这个块单独创建参数收集器，即使多个调用交错返回也可分别拼装。
+768	});	右花括号与第 765 行配对，结束传给 openBlocks.set 的对象（含 contentIndex、arguments）。右圆括号与第 765 行配对，结束 openBlocks.set 的调用参数。
+769	stream.push({ type: "toolcall_start", contentIndex: output.content.length - 1, partial: output });	发出 toolcall_start，告诉订阅者从哪个内容下标查看当前助手消息的工具调用。
+770	}	右花括号与第 756 行配对，结束 if 分支（服务端开始发送的是 tool_use 内容块）。
+771	} else if (event.type === "content_block_delta") {	识别 content_block_delta 事件，表明后续代码处理的是对已有块的更新。
+772	const open = openBlock(event.index);	用 delta 携带的 index 查回开放块和它在助手消息中的内部位置。
+793	} else if (event.delta.type === "input_json_delta") {	若增量类型是 input_json_delta，接下来处理的是一小段参数 JSON 文本。
+794	if (open?.block.type === "toolCall" && open.arguments !== undefined) {	确认目标确实是工具块且还持有参数解析器，以免把增量写到别的内容类型。
+795	open.block.arguments = open.arguments.append(event.delta.partial_json);	把这片 partial_json 加到前面收到的部分，并将目前能解析出的预览写回块的 arguments。
+796	stream.push({	把本次参数增量作为新的助手事件推送给订阅者。
+797	type: "toolcall_delta",	toolcall_delta 标明这是工具参数的增量更新，不能当作工具已执行。
+798	contentIndex: open.contentIndex,	发出内部内容下标，让界面能定位到内容数组中正确的工具块。
+799	delta: event.delta.partial_json,	把此片实际收到的 partial_json 字符串原样作为 delta 传出。
+800	partial: output,	附上正在增长的助手消息，订阅者可以用它更新界面。
+801	});	右花括号与第 796 行配对，结束传给 stream.push 的对象（type 为 toolcall_delta）。右圆括号与第 796 行配对，结束 stream.push 的调用参数。
+802	}	右花括号与第 794 行配对，结束 if 分支（正在接收的块是工具调用，而且已经注册了参数增量解析器）。
+803	} else if (event.delta.type === "signature_delta") {	之后另设 signature_delta 分支，思考签名不走工具参数的拼接路径。
+809	} else if (event.type === "content_block_stop") {	服务端发来 content_block_stop，说明这一内容块不再继续接收增量。
+810	const open = openBlock(event.index);	在删除登记前先取出开放块，下面仍需据此发布块结束事件。
+811	openBlocks.delete(event.index);	删除服务端 index 对应的登记，让它不会再被按开放块写入。
+812	if (open) {	只有查到真实开放块时才进行最终解析和发布，未知下标跳过。
+813	const { block, contentIndex: index } = open;	解构出 block，并用冒号把记录的 contentIndex 重命名为局部变量 index。
+814	if (block.type === "text") {	如果结束的是文本块，就把其最终文本作为文字结束事件交付。
+815	stream.push({	把文本块的完成通知推入助手事件流。
+816	type: "text_end",	text_end 区分文字块结束与整个模型回复结束，两者不是同一时刻。
+817	contentIndex: index,	携带文本块的位置，消费方知道应该结束哪一段显示。
+818	content: block.text,	content 使用该块累计的全部文字，而非最后一个增量片段。
+819	partial: output,	partial 附整条仍在生成的助手消息，其中还可能有其他未完成块。
+820	});	右花括号与第 815 行配对，结束传给 stream.push 的对象（type 为 text_end）。右圆括号与第 815 行配对，结束 stream.push 的调用参数。
+821	} else if (block.type === "thinking") {	如果结束的是思考块，使用独立的思考事件分支。
+822	stream.push({	将思考块的完成通知发送到同一个助手事件流。
+823	type: "thinking_end",	thinking_end 告诉界面这一段推理内容不再增加。
+824	contentIndex: index,	附带思考块自己的内部位置，避免和同时存在的文字块混淆。
+825	content: block.thinking,	取 block.thinking 作为这一思考块已拼完整的内容。
+826	partial: output,	附上包含其他内容块的助手消息快照，供订阅者更新界面。
+827	});	右花括号与第 822 行配对，结束传给 stream.push 的对象（type 为 thinking_end）。右圆括号与第 822 行配对，结束 stream.push 的调用参数。
+828	} else if (block.type === "toolCall" && open.arguments !== undefined) {	确认结束的是工具块且仍有参数解析器，才最终解析这一调用的参数。
+829	Object.assign(block, open.arguments.finish());	finish 产出最终参数或解析错误；Object.assign 将字段写回原先的工具调用块。
+830	stream.push({	将已经收完参数的工具块包装成结束事件发送给订阅者。
+831	type: "toolcall_end",	toolcall_end 只是工具请求块接收完毕，真正执行由循环稍后安排。
+832	contentIndex: index,	让结束事件指向刚刚完成解析的那个工具块的位置。
+833	toolCall: block,	toolCall 字段携带刚更新为最终状态的调用对象。
+834	partial: output,	同时给出这条助手消息的当前全貌，让界面看到该调用所属的上下文。
+835	});	右花括号与第 830 行配对，结束传给 stream.push 的对象（type 为 toolcall_end）。右圆括号与第 830 行配对，结束 stream.push 的调用参数。
+890	}	右花括号与第 702 行配对，结束从 iterateAnthropicEvents(response, options?.s… 逐项取出 event 的循环体。
+892	if (options?.signal?.aborted) {	流读取完后再看调用者的取消信号，防止中止和流尾同时发生却被误报成功。
+893	throw new Error("Request was aborted");	若已中止，抛出明确的请求取消错误，转到统一异常处理。
+894	}	右花括号与第 892 行配对，结束 if 分支（本次请求的取消信号已触发）。
+896	if (output.stopReason === "pending") {	正常收尾时停止原因应该已由服务端给出；仍是 pending 说明信息不完整。
+897	throw new Error("Anthropic stream ended without a stop reason");	抛错指出 Anthropic 流缺少结束原因，阻止未完成回复走成功分支。
+898	}	右花括号与第 896 行配对，结束 if 分支（流关闭后输出的停止原因仍是 pending）。
+899	if (output.stopReason === "aborted" || output.stopReason === "error") {	判断归一化的停止原因是否已表示中止或错误。
+900	throw new Error(output.errorMessage || "An unknown error occurred");	优先用输出中已有的诊断抛错，缺少具体消息时才用未知错误提示。
+901	}	右花括号与第 899 行配对，结束 if 分支（输出记录的停止原因已经是 aborted 或 error）。
+902	if (inputTransformations && inputTransformations.length > 0) {	只有服务端确实报告了至少一项输入变换时，才给助手消息附加诊断。
+903	appendAssistantMessageDiagnostic(output, {	将变换信息作为这条助手回复的附加诊断登记，保留给后续排查。
+904	type: "anthropic_input_transformations",	给诊断命名为 anthropic_input_transformations，方便与其他类型区分。
+905	timestamp: Date.now(),	用本机当前毫秒时间戳标记这次诊断记录产生的时间。
+906	details: {	打开 details 对象，后面的变换明细都收在这个字段下面。
+907	transformations: inputTransformations.map((transformation) => ({	对每一条服务端变换记录做 map，生成字段受控的诊断列表。
+908	type: transformation.type ?? undefined,	记录单次变换的类型；原值为 null 或缺失时使用 undefined。
+909	path: transformation.path ?? undefined,	保留输入中被变换的位置路径，方便追踪哪些字段受影响。
+910	reason: transformation.reason ?? undefined,	附上服务端提供的变换原因，若未提供便保留为 undefined。
+911	})),	右花括号与第 907 行配对，结束用括号包裹的对象值（含 type、path、reason）。右圆括号与第 907 行配对，结束包住对象字面量的表达式（含 type、path、reason）。右圆括号与第 907 行配对，结束 inputTransformations.map 的调用参数。末尾逗号分隔列表中的项目。
+912	},	右花括号与第 906 行配对，结束 details 字段的对象值（含 transformations）。末尾逗号分隔列表中的项目。
+913	});	右花括号与第 903 行配对，结束传给 appendAssistantMessageDiagnostic 的对象（type 为 anthropic_input_transformations）。右圆括号与第 903 行配对，结束 appendAssistantMessageDiagnostic 的调用参数。
+914	}	右花括号与第 902 行配对，结束 if 分支（服务端报告的输入转换列表确实含有记录）。
+916	stream.push({ type: "done", reason: output.stopReason, message: output });	回复有效时发出 done，包含归一化的停止原因以及完整助手消息。
+917	stream.end();	显式关闭事件流，让等待下一项事件的代码结束迭代。
+918	} catch (error) {	请求、解析或收尾检查抛出的异常都转到这个分支。
+919	output.stopReason = options?.signal?.aborted ? "aborted" : "error";	依据本地取消信号在助手消息上写 aborted 或 error，供循环区分结局。
+920	output.errorMessage = error instanceof Error ? error.message : JSON.stringify(error);	Error 实例取 message，其他抛出值序列化为字符串并保存在消息的 errorMessage。
+921	stream.push({ type: "error", reason: output.stopReason, error: output });	通过 error 事件交付失败助手消息和归一化原因，订阅者无需猜测为何流结束。
+922	stream.end();	即使失败也显式关闭事件流，等待下一项的消费者能够退出。
+1497	} else if (msg.role === "toolResult") {	遇到内部工具结果消息，转入 Anthropic 所需的 user 内容块序列化逻辑。
+1498	// Collect all consecutive toolResult messages, needed for z.ai Anthropic endpoint.	这里需要把相邻工具结果合并发送，兼容要求这种布局的 Anthropic 协议端点。
+1499	const toolResults: ContentBlockParam[] = [];	初始化厂商内容块数组，后面每一项工具结果都先放到这里。
+1500	// Anthropic rejects error tool results that contain anything but text, so their images follow	Anthropic 限制错误工具结果的内容类型只能是文字，附带图像要移出该结果。
+1501	// all tool results of the turn, which must come first in the user message (#10794).	user 消息里的工具结果必须排在最前面，因此另行发送的图像放到它们后面。
+1502	const errorImages: ContentBlockParam[] = [];	新建单独的数组暂存错误结果拆出的说明文本及图片块。
+1503	let j = i;	用扫描指针 j 从外层当前消息索引 i 开始读取相邻结果。
+1504	while (j < transformedMessages.length && transformedMessages[j].role === "toolResult") {	只要下标有效且当前仍是 toolResult 就继续读，遇到其他角色时不跨过去。
+1505	const toolMsg = transformedMessages[j] as ToolResultMessage;	此处前面已经按角色筛过，把该项按 ToolResultMessage 类型使用。
+1506	const split = splitErrorToolResultImages(toolMsg);	如果该工具报错并带图片，拆成工具结果本身允许的内容和分离的图片。
+1507	toolResults.push(convertToolResult(toolMsg, split?.content));	把这条结果转换成 Anthropic 块加入数组；发生拆分时传入已经去掉图片的正文。
+1508	if (split) {	有拆出的图片及说明时才进入单独的收集步骤。
+1509	errorImages.push({ type: "text", text: split.caption }, ...split.images.map(convertImageBlock));	先压入说明文字，再把逐张转换后的图片块展开追加到待发送数组。
+1510	}	右花括号与第 1508 行配对，结束 if 分支（错误工具结果中确实拆出了需单独发送的图片）。
+1511	j++;	扫描位置加一，去检查下一条相邻消息。
+1512	}	右花括号与第 1504 行配对，结束以 j < transformedMessages.length && transformedMessages[… 为继续条件的 while 循环体。
+1514	// Skip the messages we've already processed.	内层扫描已消费多条历史消息，外层遍历必须跳过它们以防重复发送。
+1515	i = j - 1;	将外层 i 定位到已处理的最后一项，外层下一次自增刚好来到首条未处理消息。
+1517	params.push({	把这一批工具结果组合成一个新的协议消息，追加进待发送请求。
+1518	role: "user",	Anthropic 要求这类回传以 user 角色承载，即使内容实际是客户端运行工具生成的。
+1519	content: [...toolResults, ...errorImages],	展开两组内容，所有工具结果靠前，错误时拆出的图像和说明靠后。
+1520	});	右花括号与第 1517 行配对，结束传给 params.push 的对象（role 为 user）。右圆括号与第 1517 行配对，结束 params.push 的调用参数。
+1521	}	右花括号与第 1497 行配对，结束 if 分支（当前遍历的消息是工具结果）。
+1660	function mapStopReason(	定义厂商停止原因的翻译函数，使下游循环只看 Pi 的统一状态。
+1661	reason: BetaStopReason | string,	入参允许 SDK 已知 BetaStopReason，也允许尚未进入 SDK 类型的新字符串。
+1662	stopDetails?: RefusalStopDetails | null,	拒绝原因详情可不传或为 null；有解释时可用于构造错误消息。
+1663	): { stopReason: StopReason; errorMessage?: string } {	返回对象必须带统一停止原因；只有需要诊断时才给可选 errorMessage。
+1664	switch (reason) {	switch 以提供商返回的原因作为分支条件。
+1665	case "end_turn":	end_turn 代表 Anthropic 正常结束这次模型生成。
+1666	return { stopReason: "stop" };	将正常结束归一化成 stop，交给循环继续判断是否还有队列或工具反馈。
+1667	case "max_tokens":	max_tokens 说明生成到达允许的输出上限。
+1668	return { stopReason: "length" };	归一化为 length，让工具循环能识别和处理可能截断的参数。
+1669	case "tool_use":	tool_use 表示模型暂停生成，等待客户端完成某项工具调用。
+1670	return { stopReason: "toolUse" };	返回内部 toolUse 停止原因，供循环安排工具阶段。
+1671	case "refusal":	refusal 分支处理模型拒绝完成请求的情况。
+1672	return {	为拒绝构造同时带状态和可读原因的返回对象。
+1673	stopReason: "error",	将模型拒绝明确计为 error，不能当作正常回答结束。
+1674	errorMessage: stopDetails?.explanation || `The model refused to complete the request`,	若拒绝详情给出 explanation 就采用，否则补一条说明模型拒绝的消息。
+1675	};	右花括号与第 1672 行配对，结束 mapStopReason 返回的对象（含 stopReason、errorMessage）。末尾分号结束这条声明或语句。
+1676	case "pause_turn": // Stop is good enough -> resubmit	Anthropic 还可能用 pause_turn 暂停生成，本适配器对此使用正常停止分支。
+1677	return { stopReason: "stop" };	pause_turn 对应内部 stop，映射函数本身不会自动提交下一次请求。
+1678	case "stop_sequence":	stop_sequence 表示生成命中了服务端配置的停止序列。
+1679	return { stopReason: "stop" }; // We don't supply stop sequences, so this should never happen	同样映射为 stop；注释说明 Pi 本身未为这条路径提供停止序列。
+1680	case "sensitive": // Content flagged by safety filters (not yet in SDK types)	sensitive 表示供应商内容过滤触发，兼容 SDK 类型表尚未列出的这个值。
+1681	return { stopReason: "error", errorMessage: "Provider stopped with: sensitive" };	将过滤结果表示为带 sensitive 说明的错误，让应用可追查服务端原因。
+1682	default:	default 分支兜住以上枚举中没有的实际服务端值。
+1683	// Handle unknown stop reasons gracefully (API may add new values)	API 日后可能增加新的原因，适配器需要让缺少映射这件事可被发现。
+1684	throw new Error(`Unhandled stop reason: ${reason}`);	对未知原因抛出含其原值的异常，让流的错误处理接手。
+1685	}	右花括号与第 1664 行配对，结束按 reason 分支的 switch 结构。
+1686	}	右花括号与第 1663 行配对，结束 mapStopReason 的函数体。
+
+@ packages/ai/src/api/openai-completions.ts
+485	const ensureToolCallBlock = (toolCall: StreamingToolCallDelta) => {	定义局部函数，为某个流式工具片段找到已有内容块，必要时才新建。
+486	const streamIndex = typeof toolCall.index === "number" ? toolCall.index : undefined;	仅当片段的 index 在运行时真是数字才采用，包括下标 0；否则先记为未知。
+487	const name = toolCall.function?.name ?? toolCall.custom?.name ?? "";	优先用函数工具名，再尝试 custom 工具名，两者都缺失时暂用空串。
+488	let block = streamIndex !== undefined ? toolCallBlocksByIndex.get(streamIndex) : undefined;	已知流下标时按下标查表，后续片段由此能写回同一项调用。
+489	if (!block && toolCall.id) {	当还没有按下标找到块，且服务端片段提供了调用 ID，才尝试第二种查找方式。
+490	block = toolCallBlocksById.get(toolCall.id);	用 toolCall.id 查已有块登记表，让缺少 index 的后续增量也能继续拼接。
+491	}	右花括号与第 489 行配对，结束 if 分支（没有找到已有内容块，但当前分片带有调用 ID）。
+492	if (!block) {	两种查法都没有找到块，说明需要为这份调用新建内部内容。
+493	// Note: the "input" fallback here should/must not be taken.  in case the LLM makes up	input 是未知 custom 工具的兜底字段，已注册且有语法描述的工具通常用其专门字段。
+494	// a tool we don't knwo about, we at least have a place to stash our stuff.	模型偶尔会给出未注册工具名；此时仍要先有地方保留它发送的输入。
+495	const customInputProperty =	先确定这个 custom 工具用哪个属性承接原始输入字符串，普通函数工具则无需这个属性。
+496	toolCall.custom && !toolCall.function ? (grammarToolInputProperties.get(name) ?? "input") : undefined;	只有属于 custom 且不是普通 function 的调用才按名字查属性，找不到时用 input。
+497	block = {	尚无对应块时为这项调用新建一个内部消息内容对象。
+498	type: "toolCall",	用内部判别值 toolCall 标识该对象，使后面的循环能识别其用途。
+499	id: toolCall.id || "",	采用本片里的调用 ID；若此时服务端还没发 ID，先存空串。
+500	name,	将已经从 function 或 custom 分片抽取的工具名赋给新块。
+501	arguments: customInputProperty !== undefined ? { [customInputProperty]: "" } : {},	方括号属性名允许用变量决定键名；custom 工具先给这个键空字符串，普通函数参数先用空对象。
+502	};	右花括号与第 497 行配对，结束赋给 block 的对象（type 为 toolCall）。末尾分号结束这条声明或语句。
+503	toolCallStates.set(block, {	按块对象建立专属的解析状态记录，后续片段将复用同一个状态。
+504	streamIndex,	将当前已知的流式 index 留在状态中；之后才收到时允许补齐。
+505	input:	input 字段保存参数拼接的工作状态，具体形式由下面的条件决定。
+506	customInputProperty !== undefined	检查 customInputProperty 是否已定义，区分原始文本工具和 JSON 函数工具。
+507	? customInput(customInputProperty)	custom 路径按这项工具的输入属性名建立相应的文本收集状态。
+508	: { kind: "json", arguments: new ToolCallArgumentsStream() },	普通函数路径标记为 json，为这项调用新建独立的增量参数解析器。
+509	});	右花括号与第 503 行配对，结束传给 toolCallStates.set 的对象（含 streamIndex、input）。右圆括号与第 503 行配对，结束 toolCallStates.set 的调用参数。
+510	if (streamIndex !== undefined) {	流式下标必须是已知值才能登记，数字 0 也满足此条件。
+511	toolCallBlocksByIndex.set(streamIndex, block);	在下标表建立 index 到块的对应，使后续携带该下标的片段能写回原块。
+512	}	右花括号与第 510 行配对，结束 if 分支（这片数据给出了可用的流内调用下标）。
+513	if (toolCall.id) {	服务端当前给出了非空调用 ID 时，也采用另一种登记键。
+514	toolCallBlocksById.set(toolCall.id, block);	保存 ID 到块的映射，使只提供调用 ID 的片段可以找到同一块。
+515	}	右花括号与第 513 行配对，结束 if 分支（当前分片含有工具调用 ID）。
+516	blocks.push(block);	把新块追加进这条助手回复的内容块顺序。
+517	stream.push({	在内部新建块时向模型事件流推送一次通知，后续片段另发增量事件。
+518	type: "toolcall_start",	toolcall_start 表示刚开始接收工具调用，参数可能尚未完整。
+519	contentIndex: getContentIndex(block),	计算这项新工具块在助手消息内容列表中的位置并随事件发送。
+520	partial: output,	将此刻的助手输出快照附给订阅者，界面可以立即显示刚出现的调用。
+521	});	右花括号与第 517 行配对，结束传给 stream.push 的对象（type 为 toolcall_start）。右圆括号与第 517 行配对，结束 stream.push 的调用参数。
+522	}	右花括号与第 492 行配对，结束 if 分支（当前分片还没配对到已有的工具调用块）。
+523	const state = toolCallStates.get(block)!;	按块取刚登记的状态；末尾 ! 是 TypeScript 非空断言，运行时不会额外检查。
+524	if (streamIndex !== undefined && state.streamIndex === undefined) {	本片给了 index 且原状态还未记过 index 时，进入首次补登记的分支。
+525	state.streamIndex = streamIndex;	将晚到的流下标写回这个块的状态，之后可用它追踪同一个调用。
+526	toolCallBlocksByIndex.set(streamIndex, block);	补建下标查找表项，让后面只带 index 的片段也能沿用这个块。
+527	}	右花括号与第 524 行配对，结束 if 分支（新分片给出了下标，但当前工具块还未登记过它）。
+528	if (toolCall.id) {	每个带调用 ID 的片段都可用来更新 ID 映射，包括首次不带 ID 的块。
+529	toolCallBlocksById.set(toolCall.id, block);	将当前 ID 关联回已找到或刚建立的块，不因 ID 晚到而新开调用。
+530	}	右花括号与第 528 行配对，结束 if 分支（当前分片含有工具调用 ID）。
+672	for (const block of blocks) {	遍历本条助手回复中所有已经建立的内容块，准备结束这条响应。
+673	finishBlock(block);	将这一块的流式解析收尾，工具参数在这里完成最后的拼接和解析。
+674	}	右花括号与第 672 行配对，结束从 blocks 逐项取出 block 的循环体。
+675	if (options?.signal?.aborted) {	流末尾检查本次请求的 signal 是否已经取消，避免发送不恰当的 done。
+676	throw new Error("Request was aborted");	请求方已经中止时，抛错误交给下面统一的流式失败处理。
+677	}	右花括号与第 675 行配对，结束 if 分支（本次请求的取消信号已触发）。
+679	if (output.stopReason === "aborted") {	即使请求信号没指示取消，仍要检查输出对象是否已经标记为 aborted。
+680	throw new Error("Request was aborted");	对已经被标为中止的输出抛错，禁止继续走正常回复的交付路径。
+681	}	右花括号与第 679 行配对，结束 if 分支（输出记录的停止原因是 aborted）。
+682	if (!hasFinishReason && !compat.supportsFinishReason) {	仅在没收到 finish_reason 且端点明确不支持返回它时才允许推断结局。
+683	output.stopReason = output.content.some((block) => block.type === "toolCall") ? "toolUse" : "stop";	若已收的内容里有 toolCall，推断为 toolUse；否则将此端点的回复视为正常 stop。
+684	}	右花括号与第 682 行配对，结束 if 分支（没有收到结束原因，而且该端点明确不提供结束原因）。
+685	if (output.stopReason === "error") {	检查厂商的结束原因是否在前面已经转换成 error。
+686	throw new Error(output.errorMessage || "Provider returned an error stop reason");	用已有错误说明抛异常；若厂商没给说明，采用适配器的默认诊断。
+687	}	右花括号与第 685 行配对，结束 if 分支（输出的停止原因是 error）。
+688	if ((compat.supportsFinishReason && !hasFinishReason) || output.stopReason === "pending") {	应当给结束原因却没给，或输出仍处于 pending，都说明不能确定回复已完整交付。
+689	throw new Error("Stream ended without finish_reason");	指出缺少 finish_reason 的错误，提醒调用方不要把流的关闭当成正常完成。
+690	}	右花括号与第 688 行配对，结束 if 分支（端点承诺的 finish_reason 缺失，或助手输出尚处于 pending）。
+692	stream.push({ type: "done", reason: output.stopReason, message: output });	向流提交正常结束事件，同时携带最终原因和完整助手消息。
+693	stream.end();	让事件流结束，等下一条事件的消费方据此停止迭代。
+694	} catch (error) {	读取、解析或判定停止状态时的异常汇入这条统一错误路径。
+695	for (const block of output.content) {	遍历目前已累积的助手内容，在记录错误以前尽量保存已到达的信息。
+696	if (block.type === "thinking") {	只对思考块做下面的推理元数据收尾，其他块保持原状。
+697	applyStreamedReasoningDetails(block);	将流中已积累的推理详情应用到该思考块，避免异常时完全丢失这部分数据。
+698	}	右花括号与第 696 行配对，结束 if 分支（接收到的助手内容块是思考块）。
+699	}	右花括号与第 695 行配对，结束从 output.content 逐项取出 block 的循环体。
+700	output.stopReason = options?.signal?.aborted ? "aborted" : "error";	根据本地取消信号，在助手消息上记 aborted 或 error。
+701	output.errorMessage = formatProviderError(normalizeProviderError(error));	把提供商异常规范成统一的可读字符串后写入消息的错误说明。
+702	// Some providers via OpenRouter give additional information in this field.	后面的逻辑还检查经 OpenRouter 返回的附加错误信息，避免忽略另一处服务端诊断。
+1350	assistantMsg.tool_calls = toolCalls.map((tc): ChatCompletionMessageToolCall => {	遍历历史里的内部调用，逐个变成 OpenAI 协议需要的 tool_calls 数组项。
+1351	const customInputProperty = options?.grammarToolInputProperties?.get(tc.name);	按工具名查询是否为有特定原始输入属性的 grammar 工具，各级配置都可省略。
+1352	if (customInputProperty !== undefined) {	工具在 grammar 注册表中有输入属性时，采用 custom 协议对象。
+1353	return {	在 map 回调中返回一个 custom 调用项，稍后成为 assistantMsg.tool_calls 的一项。
+1354	id: tc.id,	把内部调用的 id 原样写回历史中的线上调用，使工具结果仍可配对。
+1355	type: "custom",	指定线上类型为 custom，让服务端按自定义工具的协议读取它。
+1356	custom: {	建立 custom 子对象，承载自定义工具的名字及原始文本输入。
+1357	name: tc.name,	把内部 toolCall 的名字填入线上 custom.name。
+1358	input: sanitizeSurrogates(getGrammarToolInput(tc.name, tc.arguments, customInputProperty)),	从参数对象选出约定的原始输入，清理非法 UTF-16 代理字符后写入 custom.input。
+1359	},	右花括号与第 1356 行配对，结束 custom 字段的对象值（含 name、input）。末尾逗号分隔列表中的项目。
+1360	};	右花括号与第 1353 行配对，结束 toolCalls.map 的回调 返回的对象（type 为 custom）。末尾分号结束这条声明或语句。
+1361	}	右花括号与第 1352 行配对，结束 if 分支（已识别这项自定义工具用于存放原始输入的属性名）。
+1362	return {	没有 grammar 输入属性时，改从 map 回调返回标准函数工具调用项。
+1363	id: tc.id,	标准函数分支也复用原调用 ID，保留历史里的配对关系。
+1364	type: "function",	指定工具类型 function，让服务端按函数的名称和参数读取。
+1365	function: {	建立 function 子对象，把接口要求的名称与 JSON 参数放在其中。
+1366	name: tc.name,	将模型此前要调用的名字原样写进 function.name。
+1367	arguments: JSON.stringify(tc.arguments),	JSON.stringify 将内部参数对象编码为线上 function.arguments 要求的字符串。
+1368	},	右花括号与第 1365 行配对，结束 function 字段的对象值（含 name、arguments）。末尾逗号分隔列表中的项目。
+1369	};	右花括号与第 1362 行配对，结束 toolCalls.map 的回调 返回的对象（type 为 function）。末尾分号结束这条声明或语句。
+1370	});	右花括号与第 1350 行配对，结束 toolCalls.map 的回调体。右圆括号与第 1350 行配对，结束 toolCalls.map 的调用参数。
+1371	}	右花括号与第 1349 行配对，结束 if 分支（这条助手回复中至少有一项工具调用）。
+1372	if (preservedReasoningDetails) {	只有先前确实保存了服务商的推理详情才向请求添加相应字段。
+1373	assistantMsg.reasoning_details = preservedReasoningDetails;	将保留的推理信息写回线上助手消息的 reasoning_details，维持多轮兼容。
+1374	}	右花括号与第 1372 行配对，结束 if 分支（有可发回服务端的原始推理详情）。
+1375	if (	下面的多行 if 一起决定，是否需要为这条助手消息补缺省推理字段。
+1376	compat.requiresReasoningContentOnAssistantMessages &&	条件之一是目标兼容端点要求助手消息包含 reasoning_content。
+1377	model.reasoning &&	还要求当前模型是有推理能力的模型，&& 表示和其他条件均需成立。
+1378	assistantMsg.reasoning_content === undefined	只有该助手消息本来没有 reasoning_content 才补写，避免覆盖已经存在的值。
+1379	) {	右圆括号与第 1375 行配对，结束 if 的条件判断（兼容端点要求推理字段、模型支持推理，且这条助手消息原先没有该字段）。左花括号开始 if 分支（兼容端点要求推理字段、模型支持推理，且这条助手消息原先没有该字段）。
+1400	const toolMsg = transformedMessages[j] as ToolResultMessage;	将当前这条已经按角色识别的历史消息按工具结果类型读取。
+1402	// Extract text and image content	工具结果可同时含文字与图像，下面将这两类内容分别处理。
+1403	const textResult = toolMsg.content	从内部工具结果的 content 数组开始构造线上工具消息的文本正文。
+1404	.filter(isTextContentBlock)	filter 仅保留文字块，图像不会在后面的字符串拼接时混进去。
+1405	.map((block) => block.text)	map 把每个文字块变成该块的 text 字符串。
+1406	.join("\n");	通过换行符拼接这些字符串，得到一整段工具输出。
+1407	const hasImages = toolMsg.content.some((c) => c.type === "image");	some 会在发现首个 image 块时返回 true，记下这份结果是否还带图。
+1409	// Always send tool result with text (or placeholder if only images)	服务端所需的工具消息总要有文本内容，只有图像也要准备可读占位。
+1410	const hasText = textResult.trim().length > 0;	去掉两端空白再测长度，以判断原输出是否真的有文字。
+1411	const toolResultText = hasText ? textResult : hasImages ? "(see attached image)" : "(no tool output)";	有实际文字就保留原文；否则按是否带图分别填图像占位或无输出提示。
+1412	// Some providers require the 'name' field in tool results	某些兼容服务商还要求工具结果给出工具名，后面会按配置单独补上。
+1413	const toolResultMsg: ChatCompletionToolMessageParam = {	创建符合 Chat Completions 工具消息形状的对象，供加入输入历史。
+1414	role: "tool",	在请求体中将发话者角色写为 tool，标明这是客户端送回的执行结果。
+1415	content: sanitizeSurrogates(toolResultText),	对准备好的正文清理不合法的 UTF-16 代理字符，避免提交无效文本。
+1416	tool_call_id: toolMsg.toolCallId,	将内部的 toolCallId 拷贝到线上 tool_call_id，使服务端能找到相应的助手调用。
+1417	};	右花括号与第 1413 行配对，结束赋给 toolResultMsg 的对象（role 为 tool）。末尾分号结束这条声明或语句。
+1418	if (compat.requiresToolResultName && toolMsg.toolName) {	只有端点要求 name 且本条确有工具名时，才进入额外字段的填充逻辑。
+1419	(toolResultMsg as any).name = toolMsg.toolName;	将 toolName 填入线上 name；as any 绕过 SDK 类型上没有该兼容字段的限制。
+1420	}	右花括号与第 1418 行配对，结束 if 分支（端点要求工具结果说明名字，并且本条结果确实保留了工具名）。
+1421	params.push(toolResultMsg);	把这条整理好的工具消息追加到将要发送的历史列表。
+1423	if (hasImages && model.input.includes("image")) {	工具结果还带图像且目标模型支持图像输入，才继续处理图片。
+1521	const promptTokens = rawUsage.prompt_tokens || 0;	取 API 报告的总提示 token 数，未提供时计为 0。
+1522	const cacheReadTokens =	单列缓存读取 token，下面的表达式从不同兼容端点的原字段中寻找它。
+1523	rawUsage.prompt_tokens_details?.cached_tokens ?? rawUsage.prompt_cache_hit_tokens ?? rawUsage.cached_tokens ?? 0;	?? 逐个尝试可能存放命中数的字段，明确返回 0 就用 0，全部缺失也回退到 0。
+1524	const cacheWriteTokens = rawUsage.prompt_tokens_details?.cache_write_tokens || 0;	从提示用量详情取缓存写入数，没有此项时记为 0。
+1537	const input = Math.max(0, promptTokens - cacheReadTokens - cacheWriteTokens);	从输入总量扣除缓存读取和写入，得到普通输入 token 数；用 Math.max 防止记录为负数。
+1538	// OpenAI completion_tokens already includes reasoning_tokens.	OpenAI 报告的全部输出 token 本身已含推理部分，不能再把推理 token 额外相加。
+1539	const outputTokens = rawUsage.completion_tokens || 0;	直接采用 completion_tokens 作为输出量，没有提供数字时记为零。
+1540	const usage: AssistantMessage["usage"] = {	按 AssistantMessage 中 usage 属性的类型创建统一用量对象。
+1541	input,	写入已扣除缓存读取和写入的普通输入 token 数。
+1542	output: outputTokens,	把全部输出 token 记为 output，包含服务商计入其中的推理 token。
+1543	cacheRead: cacheReadTokens,	cacheRead 单列本次命中提示缓存的输入量。
+1544	cacheWrite: cacheWriteTokens,	cacheWrite 单列本次写入提示缓存的量，和已读缓存分别统计。
+1545	reasoning: rawUsage.completion_tokens_details?.reasoning_tokens || 0,	从输出详情再摘出推理 token 作为其中的子集，缺失时填 0。
+1546	totalTokens: input + outputTokens + cacheReadTokens + cacheWriteTokens,	总数由普通输入、全部输出及两类缓存相加，避免再加一遍推理 token。
+1547	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },	先给费用对象的各栏填 0；后续费用计算会使用模型的计价信息。
+1556	function mapStopReason(reason: ChatCompletionChunk.Choice["finish_reason"] | string): {	定义停止原因映射，接收 SDK 的 finish_reason 或兼容端点额外使用的字符串。
+1557	stopReason: StopReason;	返回对象必须包含符合 Pi 内部 StopReason 类型的标准化原因。
+1558	errorMessage?: string;	可选的 errorMessage 用于额外解释过滤、网络故障或未知原因。
+1559	} {	右花括号与第 1556 行配对，结束 mapStopReason 的返回对象类型。左花括号开始 mapStopReason 的函数体。
+1560	if (reason === null) return { stopReason: "stop" };	在这个映射函数内，显式传入 null 会映射为 stop；流是否真的收到了结束信号由调用处另行判断。
+1561	switch (reason) {	按原因选择对应的 Pi 内部停止值。
+1562	case "stop":	匹配常规的 stop 停止值，直接落到与紧接着的 end 共用的返回语句。
+1563	case "end":	有些兼容端点将正常结束称为 end，也归入普通结束分支。
+1564	return { stopReason: "stop" };	对 stop 和 end 都返回内部 stop，循环无需区分厂商拼写。
+1565	case "length":	匹配表示生成长度触顶的 length 原始值。
+1566	return { stopReason: "length" };	将其保留为统一 length，使调用方知道这份输出可能截断。
+1567	case "function_call":	接受旧式的 function_call 原因，同样代表生成停在请求函数调用处。
+1568	case "tool_calls":	接受新版 tool_calls 写法，与前一项旧值共享同一处理逻辑。
+1569	return { stopReason: "toolUse" };	两种工具请求的结束原因一并归为内部 toolUse。
+1570	case "content_filter":	content_filter 表示回复由于内容过滤而停止。
+1571	return { stopReason: "error", errorMessage: "Provider finish_reason: content_filter" };	将过滤明确标为错误，并在错误文字里保留原始原因名。
+1572	case "network_error":	network_error 对应兼容提供商报告的网络错误。
+1573	return { stopReason: "error", errorMessage: "Provider finish_reason: network_error" };	返回 error，写明 network_error，使诊断能区别于内容过滤。
+1574	default:	没有命中已知 finish_reason 时落入兜底分支。
+1575	return {	给未识别的结束值返回含状态和原因的诊断对象。
+1576	stopReason: "error",	这种未知结局按错误交付，避免循环误以为生成正常完成。
+1577	errorMessage: `Provider finish_reason: ${reason}`,	用模板字符串把原始 finish_reason 放进错误信息，便于识别新协议值。
+1578	};	右花括号与第 1575 行配对，结束 mapStopReason 返回的对象（含 stopReason、errorMessage）。末尾分号结束这条声明或语句。
+1579	}	右花括号与第 1561 行配对，结束按 reason 分支的 switch 结构。
+1580	}	右花括号与第 1559 行配对，结束 mapStopReason 的函数体。
+
+@ packages/ai/src/api/transform-messages.ts
+179	// Second pass: insert synthetic empty tool results for orphaned tool calls	第二遍遍历会查找有调用却没有对应结果的历史项，为它们补占位结果。
+180	// This preserves thinking signatures and satisfies API requirements	这样保留原有思考签名，又能使发送给 API 的工具调用结果保持配对。
+181	const result: Message[] = [];	result 收集整理后的历史，随后作为可提交给模型的消息序列。
+182	let pendingToolCalls: ToolCall[] = [];	暂存已经出现、仍待核对结果的工具调用。
+183	let existingToolResultIds = new Set<string>();	用字符串集合记住已经有结果的调用 ID，避免给同一项重复补结果。
+184	// System messages are transparent to tool-call accounting: one that lands between a tool	系统消息不应重置工具调用的配对记账，即使它恰好插在调用和结果中间。
+185	// call and its results is held back and emitted after the results (synthetic ones	中间插入的系统消息先暂扣到结果之后再发，补齐的占位结果也要排在它前面。
+186	// included), so it never causes a duplicate result for a call that is answered later.	这样后面真正到达的工具结果不会因为夹了一条系统消息而被再补一份。
+187	const heldSystemMessages: Message[] = [];	建立系统消息暂存数组，等当前一批工具调用全部核对完后再放回。
+188	const closePendingToolCalls = () => {	定义局部函数，在一批工具调用的配对窗口结束时清理未完成的登记。
+189	if (pendingToolCalls.length > 0) {	先确认当前有待配对的调用，空列表无需扫描和补结果。
+190	for (const tc of pendingToolCalls) {	按顺序逐个检查待配对调用 tc，看其结果 ID 是否已经出现。
+191	if (!existingToolResultIds.has(tc.id)) {	只有结果 ID 集合中找不到这一项时才补占位记录，真实结果优先。
+192	result.push({	把缺失调用的占位反馈追加到整理后的对话历史中。
+193	role: "toolResult",	占位消息使用内部 toolResult 角色，使模型适配器按正常工具反馈格式发出。
+194	toolCallId: tc.id,	填入原调用 tc.id；即便这是占位错误，协议上也要关联到具体请求。
+195	toolName: tc.name,	同时保留原调用的工具名，方便阅读会话时辨认缺的是哪项结果。
+196	content: [{ type: "text", text: "No result provided" }],	文本明确说明未提供结果，避免把修复历史的占位消息误当作真实输出。
+197	isError: true,	把占位消息标为失败，不宣称工具实际执行成功。
+198	timestamp: Date.now(),	用生成这条占位消息时的当前毫秒时间戳填充历史字段。
+199	} as ToolResultMessage);	as ToolResultMessage 告诉类型检查器这份对象按工具结果消息使用，运行时不会由断言再生成结果。
+200	}	右花括号与第 191 行配对，结束 if 分支（已有的工具结果 ID 集合不包含这次调用）。
+201	}	右花括号与第 190 行配对，结束从 pendingToolCalls 逐项取出 tc 的循环体。
+202	pendingToolCalls = [];	将当前待配对调用列表重新设为空数组，避免带入下一批。
+203	existingToolResultIds = new Set();	另建空的结果 ID 集合，下一批从头核对哪些调用已经获得反馈。
+204	}	右花括号与第 189 行配对，结束 if 分支（有尚待配对工具结果的调用）。
+205	result.push(...heldSystemMessages);	将暂扣的系统消息按原顺序展开追加到输出数组，使它们排在结果后面。
+206	heldSystemMessages.length = 0;	将暂存数组的长度清零，下一批不会再次发出这些系统消息。
+207	};	右花括号与第 188 行配对，结束 closePendingToolCalls 箭头函数体。末尾分号结束这条声明或语句。
+
+@ packages/ai/src/types.ts
+388	//	单独的双斜线是注释段落的间隔。下面开始列出 StreamFunction 对上下文、事件流和失败的约定。
+389	// Contract:	下面的约定同时约束两端：调用者怎样组织输入，适配器怎样交回事件和失败。
+390	// - Receives a normalized transcript: the system prompt and tools live in the	流函数拿到的是已规范化的消息历史，系统提示及工具也属于该历史。
+391	//   leading system message, never on the context itself.	这两项位于开头的系统消息里，读取它们时不应期望上下文对象另有同名属性。
+392	// - Must return an AssistantMessageEventStream.	适配器必须交回助手消息的事件流，让调用方能订阅增量并获取最终消息。
+393	// - Direct streamSimple() calls may throw synchronously when request auth is	直接调用 streamSimple 也有机会在交回流之前就同步抛出异常。
+394	//   missing. Once a stream is returned, request/model/runtime failures should	缺少认证是同步失败的情形；流已返回后，后续请求、模型或运行时失败另有交付方式。
+395	//   be encoded in that stream.	返回流以后的失败应编码为流内事件，订阅者监听同一条流即可获知。
+396	// - Error termination must produce an AssistantMessage with stopReason	以错误结束时仍要提供一条 AssistantMessage，让历史保留一次失败回复。
+397	//   "error" or "aborted" and errorMessage, emitted via the stream protocol.	失败消息应写 error 或 aborted 并带 errorMessage，通过事件流发给消费方。
+398	export type StreamFunction<TApi extends Api = Api, TOptions extends StreamOptions = StreamOptions> = (	用泛型表示 API 与选项类型；extends 限制允许的类型，等号给省略类型实参的调用设默认值。
+399	model: Model<TApi>,	model 采用由泛型 TApi 指定的模型描述，避免把为其他协议设计的模型传进来。
+400	context: TranscriptContext,	context 采用规范化的 TranscriptContext，包含准备送给模型的消息历史。
+401	options?: TOptions,	options 可以省略，若传入则按本流函数的 TOptions 类型接受选项。
+402	) => AssistantMessageEventStream;	函数箭头右侧声明返回 AssistantMessageEventStream，调用者从中消费增量和最终消息。
+416	export interface TextSignatureV1 {	导出第一版文本签名的接口；它规定签名对象的数据形状。
+417	v: 1;	v 的类型写成字面量 1，表示该对象只描述第一版格式。
+418	id: string;	用字符串 id 保存这份文本签名关联的标识。
+419	phase?: "commentary" | "final_answer";	phase 可缺省；若有值，只能说明这段属于中途说明或最终回答。
+420	}	右花括号与第 416 行配对，结束 TextSignatureV1 接口的字段与方法声明。
+422	export interface TextContent {	导出文本内容块的结构，后续可与思考、工具调用等结构组成联合。
+423	type: "text";	判别字段必须是固定字符串 text，使读取者能只在文本块上读取正文。
+424	text: string;	text 字段保存这块实际的文字内容，其值为字符串。
+425	textSignature?: string; // e.g., for OpenAI responses, message metadata (legacy id string or TextSignatureV1 JSON)	可选的文本签名保存提供商附加元数据，例如旧消息 ID 或序列化后的版本化签名。
+426	}	右花括号与第 422 行配对，结束 TextContent 接口的字段与方法声明。
+428	export interface ThinkingContent {	导出思考内容块的接口，区分可读推理文字与可选的不透明签名。
+429	type: "thinking";	固定 type 为 thinking，消费方据此选择渲染推理或回传该块。
+430	thinking: string;	thinking 字符串保存这个思考块携带的可读文字。
+431	thinkingSignature?: string; // Provider-specific opaque or serialized reasoning replay data	可选签名存放服务商特有的推理回传数据，客户端应保留它原有的形状。
+432	/** When true, the thinking content was redacted by safety filters. The opaque	若标记为真，说明服务商的安全过滤已遮蔽原本可读的思考内容。
+433	*  encrypted payload is stored in `thinkingSignature` so it can be passed back	遮蔽后的不透明加密信息存放在 thinkingSignature 中，客户端可以保留它。
+434	*  to the API for multi-turn continuity. */	下一次请求可把这份不透明信息回传给 API，维持多轮连续性。
+435	redacted?: boolean;	可选标志 redacted 单独表示是否遮蔽；未提供它时类型也有效。
+436	}	右花括号与第 428 行配对，结束 ThinkingContent 接口的字段与方法声明。
+438	export interface ImageContent {	导出图像内容块的结构，说明图像字节和媒体类型怎样随消息传递。
+439	type: "image";	图像块用字面量 image 作为 type，读取者可用它区别文本内容。
+440	data: string; // base64 encoded image data	data 保存图像字节经过 Base64 编码后的字符串。
+441	mimeType: string; // e.g., "image/jpeg", "image/png"	mimeType 表明这些编码数据属于何种图像格式，例如 PNG 或 JPEG。
+442	}	右花括号与第 438 行配对，结束 ImageContent 接口的字段与方法声明。
+444	export interface ToolCall {	导出模型内部请求工具时采用的 ToolCall 结构。
+445	type: "toolCall";	用固定 type 值 toolCall 让循环可从助手回复中筛出这种内容块。
+446	id: string;	id 标识此次具体调用，用于与随后产生的工具结果配对。
+447	name: string;	name 指定要查找和执行的工具名；同一工具可以有多次不同 ID 的调用。
+448	arguments: JsonObject;	arguments 在内部是 JSON 对象，适配器已负责解析线上可能收到的字符串。
+449	thoughtSignature?: string; // Google-specific: opaque signature for reusing thought context	Google 等协议可能要求附带不透明的思考签名，故字段可缺省。
+450	/** OpenAI Responses namespace for calls to dynamically loaded or namespaced tools. */	OpenAI Responses 的动态工具或命名空间工具可能需要额外的作用域名称。
+451	namespace?: string;	namespace 是可选字符串，用它保留上述作用域，普通调用可以不填。
+452	/**	从这里开始文档注释，说明 argumentsError 如何保留参数解析失败的原因。
+453	* Set when the model's complete arguments text was not a valid JSON object. `arguments` is then `{}`.	如果模型发来的完整参数不能解析成 JSON 对象，arguments 会被暂设为空对象。
+454	* Describes the problem and includes the text the model sent; tool argument validation fails with it.	解析错误说明会保留模型发来的文本，工具参数校验看到它时应判为失败。
+455	*/	到这里结束对 argumentsError 的文档注释，下一行开始相应声明。
+456	argumentsError?: string;	可选的 argumentsError 记录上述诊断，帮助区分真正的空参数与参数损坏。
+457	}	右花括号与第 444 行配对，结束 ToolCall 接口的字段与方法声明。
+459	export interface Usage {	导出 Usage 数据结构，把模型这次生成的 token 统计和费用放在一起。
+460	input: number;	input 是普通输入 token 数，缓存读取和写入另设字段。
+461	output: number;	output 是输出 token 总数，可包含服务商计入的推理 token。
+462	cacheRead: number;	cacheRead 单列本次请求从缓存中读取的 token。
+463	cacheWrite: number;	cacheWrite 单列本次请求写入缓存的 token。
+464	/** Subset of `cacheWrite` written with 1h retention. Only Anthropic reports this split. */	Anthropic 可额外报告一小时缓存写入量；这只是 cacheWrite 的一个子集。
+465	cacheWrite1h?: number;	可选数字 cacheWrite1h 保存该子集，有此字段时也不能再加一遍到总量。
+466	/**	从这里开始文档注释，说明 reasoning 与输出 token 计数的包含关系。
+467	* Reasoning/thinking tokens, when the provider reports them. This is a subset of	服务商若给出推理 token 的细分，Usage 可以单列这部分计数。
+468	* `output`: `output` already includes these tokens. Set to a number (possibly 0) by	推理 token 已包含在 output 里，细分的值允许为 0。
+469	* providers that expose a reasoning breakdown; left undefined by providers that don't.	报告这项细分的服务商填写它；不报告的提供商可以让字段缺省。
+470	*/	到这里结束对 reasoning 的文档注释，下一行开始相应声明。
+471	reasoning?: number;	reasoning 是可选数字，表示已报告的推理输出子集。
+472	totalTokens: number;	totalTokens 是必填总数，描述这次请求的合计 token。
+473	cost: {	cost 是另一个对象，以下子字段保存按类型拆开的费用而非 token 数。
+474	/** Catalog-derived input cost. */	这里的普通输入费用按照模型目录中的输入价格估算。
+475	input: number;	cost.input 是输入对应的金额，区别于上层 usage.input 的 token 数。
+476	/** Catalog-derived output cost. */	输出费用采用目录中的输出价格计算，输入、输出可以有不同单价。
+477	output: number;	cost.output 保存输出金额，和普通输入、缓存费用分开列示。
+478	/** Catalog-derived cache-read cost. */	命中缓存的费用按模型目录给出的缓存读取费率估算。
+479	cacheRead: number;	cost.cacheRead 保存缓存读取的估算金额，上层同名字段保存的是数量。
+480	/** Catalog-derived cache-write cost. */	写缓存也有自己对应的模型目录费率，应单独核算。
+481	cacheWrite: number;	cost.cacheWrite 保存本次写入缓存的估算费用。
+482	/** Best available total: provider-reported billed cost when supported, otherwise the catalog estimate. */	总额优先采用服务商报告的实收金额，拿不到时才采用价格目录估算。
+483	total: number;	cost.total 将目前最可靠的这份总费用作为数字保存。
+484	/** True when `total` is the billed cost reported by the provider. False when it is a catalog estimate; absent also means false. */	只有总额来自服务商账单时来源标志才为真；假或缺失均表示估算。
+485	totalFromProvider?: boolean;	可选布尔值 totalFromProvider 让界面能据实将价格标为实收或估算。
+486	};	右花括号与第 473 行配对，结束 cost 的对象类型。末尾分号结束这条声明或语句。
+487	}	右花括号与第 459 行配对，结束 Usage 接口的字段与方法声明。
+489	export type StopReason = "pending" | "stop" | "length" | "toolUse" | "error" | "aborted" | "deferred";	用竖线组成字符串字面量联合，停止原因只能取列出的状态，包含生成中、工具调用、截断、失败和取消等。
+640	export type ToolResultMessage<TDetails = JsonValue> = IsJsonCompatible<TDetails> extends true	用条件类型检查 TDetails 是否与 JSON 相容，只有相容时才能构造下面的工具结果对象。
+641	? {	问号选中条件类型成立的分支：只有 TDetails 可表示为 JSON，才允许构造下面这份工具结果对象。
+642	role: "toolResult";	合法结果对象的 role 固定为 toolResult，供历史记录按角色匹配。
+643	toolCallId: string;	toolCallId 记录模型原调用的 ID，同名工具的不同调用也可据此区分。
+644	toolName: string;	toolName 说明是哪一个工具生成了反馈，便于展示和部分协议的序列化。
+645	content: (TextContent | ImageContent)[]; // Supports text and images	正文是内容块数组，每一项都可以是文字或图像。
+646	details?: JsonRepresentation<TDetails>;	details 可以不填，提供时按泛型对应的 JSON 表示保存。
+647	/** Usage from the tool execution itself, if available. Not part of main LLM context accounting. */	工具结果如有用量报告，只描述工具自身消耗，应和主模型的上下文统计分开。
+648	usage?: Usage;	可选 usage 字段存放该工具报告的统一 Usage 数据。
+649	/** Calls this tool made to other tools. Kept for the session record; not sent to the model. */	工具内部再调用其他工具时，会话可保留这种嵌套关系，模型不会收到这部分记录。
+650	nestedCalls?: NestedToolCalls;	可选 nestedCalls 保存上述子调用信息，供会话检查或回放。
+651	isError: boolean;	用明确的布尔值区分成功和失败，读正文内容不能替代这个标志。
+652	/** Unix timestamp in milliseconds when the result was created. */	创建工具结果的时刻用 Unix 时间戳表示，单位是毫秒。
+653	timestamp: number;	timestamp 必填，用来记录这份结果何时生成。
+654	/** Milliseconds the tool's execution took, measured with a monotonic clock. Absent for legacy results. */	执行耗时使用单调时钟测量，旧格式的结果可能尚未保存它。
+655	durationMs?: number;	durationMs 是可选毫秒数，表示执行花多久，和 timestamp 的绝对时刻区分。
+656	}	右花括号与第 641 行配对，结束条件类型的对象分支。
+657	: never;	对不能表示为 JSON 的细节类型取 never，类型检查器不允许构造这种工具结果。
+659	export type Message = SystemMessage | UserMessage | AssistantMessage | ToolResultMessage;	模型层消息由四种角色的对象构成；竖线表示一条具体消息只需符合其中一种。
+
+@ packages/ai/src/utils/estimate.ts
+97	export function estimateContextTokens(context: TranscriptContext | readonly Message[]): ContextUsageEstimate {	此导出函数既接受完整上下文，也接受只读消息数组，最终返回上下文用量估计。
+98	const messages = "messages" in context ? context.messages : context;	用 in 判断输入有没有 messages 属性，统一得到接下来要遍历的消息数组。
+99	const usageInfo = getLastAssistantUsageInfo(messages);	在历史里找最近一次可用的助手用量，同时记下它在数组中的位置。
+100	if (usageInfo) {	找到历史中最后一条有效助手用量，先采用已知部分再补估后续消息。
+101	const usageTokens = calculateContextTokens(usageInfo.usage);	根据该助手用量计算已由服务端统计的上下文 token 数作为基准。
+102	let trailingTokens = 0;	从零开始累积基准消息之后新增加、尚无实际用量的部分。
+103	for (let i = usageInfo.index + 1; i < messages.length; i++) {	从有效助手消息的下一项开始遍历到历史末尾，避免重复估算已计入的消息。
+104	trailingTokens += estimateMessageTokens(messages[i]);	估算当前这条尾部消息的 token，再追加到 trailingTokens 中。
+105	}	右花括号与第 103 行配对，结束以 i < messages.length 为继续条件的 for 循环体。
+106	return { tokens: usageTokens + trailingTokens, usageTokens, trailingTokens, lastUsageIndex: usageInfo.index };	返回基准加尾部估算的总量，并分别给出两者和最后一次有效用量的数组下标。
+107	}	右花括号与第 100 行配对，结束 if 分支（找到历史中最近一条有效的助手用量记录）。
+109	let tokens = 0;	没有现成助手用量可依据时，为整段历史从零累计估算。
+110	for (const message of messages) tokens += estimateMessageTokens(message);	遍历每一条历史消息，对单条调用估算函数后把值累加进 tokens。
+111	return { tokens, usageTokens: 0, trailingTokens: tokens, lastUsageIndex: null };	这种情况下已知用量填零，所有 token 归为估算，最后用量下标用 null 表示不存在。
+112	}	右花括号与第 97 行配对，结束 estimateContextTokens 的函数体。
+
+@ packages/ai/src/utils/json-parse.ts
+106	export function parseToolCallArguments(json: string | undefined): Pick<ToolCall, "arguments" | "argumentsError"> {	输入允许缺失的 JSON 文本；Pick 表示返回对象只保留 ToolCall 的参数和可选解析错误字段。
+107	if (!json?.trim()) return { arguments: {} };	json 缺失、空字符串或只有空白时，直接按无参数处理，给出空对象。
+108	try {	将 JSON 解析与对象形状检查放在同一 try 中，任一失败都保留错误反馈。
+109	const parsed = parseJsonWithRepair<ToolCall["arguments"] | null>(json);	调用可尝试修复输入的解析器，允许先得到对象或 null，随后还要检查实际形状。
+110	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {	typeof 不能独自排除 null 或数组，因此三项条件分别检查是否真是参数对象。
+111	throw new Error("Tool arguments must be a JSON object");	遇到标量、数组或 null 时抛出明确错误，要求工具参数必须是 JSON 对象。
+112	}	右花括号与第 110 行配对，结束 if 分支（解析出的参数是非对象、null 或数组，不能作为参数键值表）。
+113	return { arguments: parsed };	返回已经解析出的普通对象，后续调用方不必再次解析字符串。
+114	} catch (error) {	捕获解析或形状判断产生的异常，以结构化反馈保留问题现场。
+115	return {	即使解析失败也返回调用方预期的对象形状，另设字段描述出错原因。
+116	arguments: {},	失败时 arguments 先用空对象占位，其错误性质由隔壁的 argumentsError 说明。
+117	argumentsError: `${error instanceof Error ? error.message : String(error)}\n\nReceived arguments:\n${json}`,	将异常说明和原始 JSON 文本合在错误字段里，后续校验可直接指出哪份参数无效。
+118	};	右花括号与第 115 行配对，结束 parseToolCallArguments 返回的对象（含 arguments、argumentsError）。末尾分号结束这条声明或语句。
+119	}	右花括号与第 114 行配对，结束 catch 异常处理块（异常变量 error）。
+120	}	右花括号与第 106 行配对，结束 parseToolCallArguments 的函数体。
+
+@ packages/ai/src/utils/text.ts
+28	export function renderSystemMessageUpdate(message: SystemMessage): string {	将一条内部系统更新渲染成人可读的文本，返回单个字符串。
+29	const parts: string[] = [];	建立字符串列表，先收正文、再收各命名段落的更新说明。
+30	const text = contentText(message.content);	将系统消息 content 中可读的正文提取为一个字符串。
+31	if (text.length > 0) parts.push(text);	若提取出的正文非空，先加入 parts，随后追加的段落更新会排在它之后。
+32	for (const [name, value] of Object.entries(message.sections ?? {})) {	Object.entries 遍历段名与值；解构分别命名为 name、value，没有 sections 时遍历空对象。
+33	parts.push(	把下面构造的那一条命名段落说明追加到文字列表。
+34	value === null	用严格等于检查段落值是否为 null，区分“删除段落”和“设置段落内容”。
+35	? `Removed system prompt section "${name}".`	null 分支生成删除提示，并在模板字符串中填入删除的段名。
+36	: `Updated system prompt section "${name}":\n\n${value}`,	非 null 分支生成更新提示，把段名及新的完整段落文字写进去。
+37	);	右圆括号与第 33 行配对，结束 parts.push 的调用参数。末尾分号结束这条声明或语句。
+38	}	右花括号与第 32 行配对，结束从 Object.entries(message.sections ?? {}) 逐项取出 [name, value] 的循环体。
+39	return parts.join("\n\n");	用两个换行把正文和各段更新拼接成一份文本。
+40	}	右花括号与第 28 行配对，结束 renderSystemMessageUpdate 的函数体。
+
+@ packages/ai/src/utils/transcript.ts
+78	if (!isSystemMessage(message)) continue;	当前消息若不是系统角色就 continue，只让系统消息参与下面的提示词合并。
+79	timestamp ??= message.timestamp;	空值赋值运算符 ??= 在尚未取得时间戳时尝试采用本条的时间戳，已有值不会被覆盖。
+80	const text = contentText(message.content);	从当前系统消息的 content 中提取可用于系统提示的文本。
+81	if (text.length > 0) content.push(text);	只在这段文字非空时才加入合并列表，避免制造无意义的空段。
+82	for (const [name, value] of Object.entries(message.sections ?? {})) {	遍历这条系统消息对各命名段落的调整，未提供 sections 时用空对象。
+83	if (value === null) sections.delete(name);	null 是删除命名段落的指令，从 sections 映射移除该名字。
+84	else sections.set(name, value);	否则按名字写入最新内容；同名段落的旧值会被替换。
+85	}	右花括号与第 82 行配对，结束从 Object.entries(message.sections ?? {}) 逐项取出 [name, value] 的循环体。
+86	}	右花括号与第 77 行配对，结束从 messages 逐项取出 message 的循环体。
+87	const tools = getCurrentTools(messages);	从整个消息序列推导当下仍有效的工具清单，反映历史中的声明变化。
+88	if (timestamp === undefined && tools.length === 0) return undefined;	缺少系统时间戳且没有工具需要声明时，直接返回 undefined，表示无合并结果。
+89	return {	其余情况返回后续字段组成的系统消息，使合并的提示和工具可交给模型。
+
+@ packages/ai/src/utils/validation.ts
+54	export function validateToolArguments(tool: Tool, toolCall: ToolCall): any {	导出工具参数校验函数，它接收工具声明和模型的具体调用，成功时交回可供执行的值。
+55	if (toolCall.argumentsError) {	检查流式解析是否已在调用对象上留下 argumentsError，优先拒绝损坏的原始输入。
+56	throw new Error(`Invalid arguments for tool "${toolCall.name}": ${toolCall.argumentsError}`);	若有解析错误就用包含工具名和具体原因的异常中止，不对占位空对象继续校验。
+57	}	右花括号与第 55 行配对，结束 if 分支（调用对象已经保存了参数解析错误）。
+58	// A copy, so tools that modify their arguments never modify the tool call in the transcript.	校验的是一份参数副本，后续工具就地修改实参时不会改写对话记录中的原始请求。
+59	const result = getValidator(tool.parameters).parse(structuredClone(toolCall.arguments));	按该工具 parameters 获得校验器，对 structuredClone 生成的独立副本做模式解析。
+60	if (result.ok) {	查看校验器返回对象的 ok 标志，只有通过时才允许交出实参。
+61	return result.value;	返回校验器给出的 value，由实际执行阶段作为参数使用。
+62	}	右花括号与第 60 行配对，结束 if 分支（模式校验结果报告成功）。
+64	const errors = result.errors.map((error) => `  - ${formatValidationPath(error.path)}: ${error.message}`).join("\n");	map 将每个失败项格式化为“参数路径和原因”，再用换行符连接成多条诊断。
+66	const errorMessage = `Validation failed for tool "${toolCall.name}":\n${errors}\n\nReceived arguments:\n${JSON.stringify(toolCall.arguments, null, 2)}`;	生成完整诊断，包含工具名、各字段错误和缩进两格的原始参数 JSON。
+68	throw new Error(errorMessage);	抛出带诊断的 Error，中止这个工具调用的准备步骤。
+69	}	右花括号与第 54 行配对，结束 validateToolArguments 的函数体。

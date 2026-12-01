@@ -161,7 +161,7 @@ h1 { margin: 10px 0 0; font: 700 34px/1.3 var(--sans); letter-spacing: -.02em; t
 
 /* ── 代码块 ───────────────────────────────────── */
 .src { position: relative; margin: 1.5em 0; border-radius: var(--radius); background: var(--code-bg); overflow: hidden; }
-.src figcaption { display: flex; align-items: center; gap: 10px; padding: 10px 16px 0; font-size: 12px; color: var(--faint); min-height: 30px; }
+.src > figcaption { display: flex; align-items: center; gap: 10px; padding: 10px 16px 0; font-size: 12px; color: var(--faint); min-height: 30px; }
 .src.plain figcaption { position: absolute; top: 0; right: 0; z-index: 1; padding: 6px 8px; }
 .src.plain .src-lang { display: none; }
 .src-badge { flex: none; font: 600 11px/1 var(--sans); letter-spacing: .02em; }
@@ -193,7 +193,7 @@ figure:hover .copy, .copy:focus-visible, .copy.done { opacity: 1; }
 
 /* ── 实验输出 ─────────────────────────────────── */
 .lab { margin: 1.5em 0; border-radius: var(--radius); border: 1px solid var(--line); overflow: hidden; }
-.lab figcaption { display: flex; align-items: center; gap: 12px; padding: 9px 14px; background: var(--bg-soft); border-bottom: 1px solid var(--line); }
+.lab > figcaption { display: flex; align-items: center; gap: 12px; padding: 9px 14px; background: var(--bg-soft); border-bottom: 1px solid var(--line); }
 .prose .lab-cmd { flex: 1; min-width: 0; padding: 0; background: none; font-size: 12.5px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lab-cmd span { color: var(--faint); margin-right: 4px; }
 .lab-label { flex: none; font-size: 11.5px; color: var(--faint); }
@@ -408,6 +408,9 @@ figure:hover .copy, .copy:focus-visible, .copy.done { opacity: 1; }
   .quickstart, .roadmap { margin-top: 64px; }
 }
 @media (max-width: 640px) {
+  .topbar .brand { flex: none; white-space: nowrap; }
+  .topbar .topbar-title { margin-left: 0; min-width: 0; }
+  .topbar .topbar-actions { flex: none; }
   .topbar { padding: 0 12px; gap: 6px; }
   h1 { font-size: 27px; }
   .prose h2 { font-size: 21px; }
@@ -557,3 +560,156 @@ figure.stepper-figure .stepper { margin: 0; }
 .code-tab > p { margin: 0; padding: 10px 14px; font-size: 13.5px; color: var(--muted); border-top: 1px solid var(--line); }
 
 .stepper-stage { cursor: zoom-in; }
+
+/* 源码与逐行释义。依据代码框自身的宽度排版，窄屏和嵌套的回放框共用规则。 */
+.annotated-box {
+  container-type: inline-size;
+  --line-number-width: 0px;
+  --code-inset: 14px;
+}
+.src.annotated-box:not(.plain) {
+  --line-number-width: 3.6em;
+  --code-inset: 0px;
+}
+.annotated-box .note-toggle {
+  flex: none;
+  padding: 4px 9px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--ink-2);
+  font: 500 12px/1.4 var(--sans);
+  cursor: pointer;
+}
+.annotated-box .note-toggle[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.annotated-box .note-toggle:hover { border-color: var(--accent-ink); }
+.src.annotated-box > figcaption .note-toggle { margin-left: auto; }
+.annotated-box > figcaption .copy { margin-left: 0; opacity: 1; }
+.src.plain.annotated-box > figcaption {
+  position: static;
+  justify-content: flex-end;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.src.plain.annotated-box .src-lang:not(:empty) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font: 12px/1.5 var(--mono);
+}
+.annotated-box > .command-note {
+  margin: 0;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-2);
+  font: 13px/1.65 var(--sans);
+  overflow-wrap: anywhere;
+}
+/* 只控制本框直属的 pre（录制混排时中间有一个 recorded-mixed）。
+   Markdown 实验结果里可以再嵌套 figure，每个开关只拥有本层的源码和释义。 */
+.annotated-box.notes-hidden > .command-note,
+:is(.annotated-box.notes-hidden, .annotated-box.notes-hidden > .recorded-mixed) > pre .line-note {
+  display: none;
+}
+:is(.annotated-box:not(.notes-hidden), .annotated-box:not(.notes-hidden) > .recorded-mixed) > :is(pre.shiki, pre.annotated-lines) {
+  padding-inline: 0;
+  white-space: normal;
+
+  & > code {
+    display: block;
+    min-width: 0;
+    white-space: normal;
+  }
+  & .line {
+    display: grid;
+    grid-template-columns: var(--line-number-width) minmax(0, 1.3fr) minmax(0, 1fr);
+    align-items: baseline;
+    min-height: 1.7em;
+    width: 100%;
+    padding: 0 0 0 var(--code-inset);
+  }
+  & .line-code {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+    padding-right: 12px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    tab-size: 2;
+  }
+  & .line-code:empty { min-height: 1lh; }
+  & .line-note {
+    grid-column: 3;
+    min-width: 0;
+    padding: 2px 14px 3px 12px;
+    border-left: 2px solid color-mix(in srgb, var(--accent) 33%, var(--line));
+    color: var(--ink-2);
+    font: 13px/1.62 var(--sans);
+    text-align: start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  @container (max-width: 610px) {
+    & .line { grid-template-columns: var(--line-number-width) minmax(0, 1fr); }
+    & .line-note {
+      grid-column: 2;
+      grid-row: 2;
+      margin: 2px 12px 8px 0;
+      padding: 2px 0 2px 9px;
+    }
+  }
+}
+.src.annotated-box:not(.plain):not(.notes-hidden) > .shiki .line::before {
+  grid-column: 1;
+  grid-row: 1;
+  box-sizing: border-box;
+  width: 100%;
+  padding-right: .8em;
+  color: var(--muted);
+  font-size: .86em;
+  font-variant-numeric: tabular-nums;
+  opacity: 1;
+}
+.annotated-box .line-note[data-range]::before {
+  content: "L" attr(data-range);
+  margin-right: .55em;
+  color: var(--accent-ink);
+  font: 500 10.5px/1.4 var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+}
+:is(.annotated-box.notes-hidden, .annotated-box.notes-hidden > .recorded-mixed) > pre.annotated-lines {
+  & > code {
+    display: block;
+    min-width: max-content;
+    white-space: normal;
+  }
+  & .line {
+    display: block;
+    min-height: 1.7em;
+    white-space: pre;
+  }
+}
+@container (max-width: 440px) {
+  .annotated-box > figcaption { flex-wrap: wrap; gap: 5px 8px; }
+  .annotated-box > figcaption :is(.lab-cmd, .src-path) {
+    flex: 1 1 70%;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .annotated-box > figcaption .note-toggle { margin-left: auto; }
+}
+@media print {
+  .annotated-box .note-toggle { display: none; }
+  .src.annotated-box.collapsible.collapsed pre.shiki,
+  .annotated-box pre.annotated-lines { max-height: none; overflow: visible; }
+  .src.annotated-box.collapsible.collapsed::after { display: none; }
+}

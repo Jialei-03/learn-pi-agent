@@ -1,0 +1,1007 @@
+@ packages/coding-agent/src/core/agent-session-runtime.ts
+274	const selectedEntry = this.session.sessionManager.getEntry(entryId);	用传入的 entryId 在当前会话的索引中查找用户选中的条目。
+275	if (!selectedEntry) {	检查 getEntry 是否找到了要从中分叉的条目；感叹号表示取反。
+276	throw new Error("Invalid entry ID for forking");	ID 无效时抛出错误，调用方不会拿到一个指向不存在节点的分支。
+277	}	右花括号与第 275 行配对，结束 if 分支（没有找到使用者选定的会话条目）。
+279	if (position === "at") {	比较分叉位置是否为 at，这个选项要求保留选中的记录。
+280	targetLeafId = selectedEntry.id;	用选中记录自己的 ID 作新叶子，从这一条之后继续追加。
+281	} else {	转到从选中提问之前分支的处理路径。
+282	if (selectedEntry.type !== "message" || selectedEntry.message.role !== "user") {	条目必须是 message 且角色为 user，任一条件不成立都进入错误分支。
+283	throw new Error("Invalid entry ID for forking");	这里拒绝的是类型或角色不适合编辑的条目，即使 ID 能查到也不能用于这种分叉。
+284	}	右花括号与第 282 行配对，结束 if 分支（要分叉的条目不是消息，或消息不是用户发出的）。
+285	targetLeafId = selectedEntry.parentId;	选父节点作叶子，原来的用户提问从这条新分支的历史里移出。
+286	selectedText = extractUserMessageText(selectedEntry.message.content);	将那条用户消息的内容提取成可编辑文字，留给分叉后的输入框。
+287	}	右花括号与第 281 行配对，结束 else 分支（上面的判断“分叉目标位置选择条目本身 at”未满足）。
+
+@ packages/coding-agent/src/core/agent-session.ts
+669	this.agent.beforeToolCall = (context) => this._beforeToolCall(context);	安装工具执行前的回调；箭头函数捕获会话的 this，将核心传入的上下文转给 _beforeToolCall。
+670	this.agent.afterToolCall = (context) => this._afterToolCall(context);	安装工具执行后的回调，同一个会话因此能在工具已有结果时通知扩展。
+671	}	右花括号与第 668 行配对，结束 _installAgentToolHooks 的函数体。
+673	/** `tool_call` handlers. `parentToolCallId` is set for calls another tool made. */	注释里的 parentToolCallId 标记的是发起嵌套调用的外层工具。
+674	private async _beforeToolCall(	private 限定这个异步方法供类内部使用，方法负责在执行工具前询问扩展。
+675	{ toolCall, args }: BeforeToolCallContext,	直接从传入的上下文对象解构出原始调用 toolCall 与已经过校验的 args。
+676	parentToolCallId?: string,	问号表示嵌套调用才需要提供这个字符串，普通顶层调用可以省略。
+677	): Promise<BeforeToolCallResult | undefined> {	调用方 await 后得到扩展决定，也可能得到 undefined，表示没有决定要返回。
+678	const runner = this._extensionRunner;	runner 是当前会话用来分发扩展事件的对象。
+679	if (!runner.hasHandlers("tool_call")) {	检查当前是否没有任何扩展监听 tool_call 事件。
+680	return undefined;	无人监听就直接交回 undefined，Agent 不必等待扩展作判断。
+681	}	右花括号与第 679 行配对，结束 if 分支（扩展运行器没有注册 tool_call 监听器）。
+683	try {	将接下来的异步分发放入 try，供本方法统一处理监听者抛出的值。
+684	return await runner.emitToolCall({	调用 emitToolCall 并等待完成，再直接把扩展决定返回给 Agent。
+685	type: "tool_call",	事件名决定 runner 应通知哪一组订阅者。
+686	toolName: toolCall.name,	将调用记录里的 name 用事件协议规定的键 toolName 交给扩展。
+687	toolCallId: toolCall.id,	复制调用自己的 id，扩展以后能按它把执行前事件与结果配对。
+688	...(parentToolCallId ? { parentToolCallId } : {}),	有外层 ID 才把这个键展开进对象，普通调用没有此字段。
+689	input: args as Record<string, unknown>,	把 args 放进事件。as 只告诉 TS 按字符串键的对象看待它，没有复制或转换内容。
+690	});	右花括号与第 684 行配对，结束传给 runner.emitToolCall 的对象（type 为 tool_call）。右圆括号与第 684 行配对，结束 runner.emitToolCall 的调用参数。
+691	} catch (err) {	分发抛错时进入 catch，以 err 接住 JavaScript 实际抛出的值。
+692	if (err instanceof Error) {	instanceof 检查 err 本身是不是标准 Error 实例。
+693	throw err;	如果本来就是 Error，直接再次抛出同一实例，保留原始调用栈。
+694	}	右花括号与第 692 行配对，结束 if 分支（捕获的值是一个 Error 实例）。
+695	throw new Error(`Extension failed, blocking execution: ${String(err)}`);	其他类型的抛出值先转成文字，再包装成能说明调用被阻止的 Error。
+696	}	右花括号与第 691 行配对，结束 catch 异常处理块（异常变量 err）。
+1162	// Handle session persistence	注释标出此处开始把 Agent 的事件转成可恢复的会话记录。
+1163	if (event.type === "message_end") {	等消息完整结束再写条目，逐片到来的文本不会在这里各写一条。
+1164	let entryId: string | undefined;	预留条目 ID；尚未追加时它可以是 undefined。
+1165	// Check if this is a custom message from extensions	接下来先识别扩展产生的自定义消息，以便保存专属字段。
+1166	if (event.message.role === "custom") {	比较角色和字面量 custom；匹配之后 TS 也能把消息缩窄为自定义消息类型。
+1167	// Persist as CustomMessageEntry	这一分支选择 CustomMessageEntry 作为磁盘记录结构，让扩展信息可以被读回。
+1168	entryId = this.sessionManager.appendCustomMessageEntry(	调用会话管理器追加自定义消息，接住它返回的条目 ID。
+1169	event.message.customType,	第一个参数是扩展定义的消息子类型，恢复时可拿它筛出属于自己的记录。
+1170	event.message.content,	第二个参数是实际内容，将来进入上下文的是这份正文。
+1171	event.message.display,	第三个参数记录扩展是否想在界面显示这条消息。
+1172	event.message.details,	第四个参数保留扩展附加的结构化数据，和正文分开持久化。
+1173	);	右圆括号与第 1168 行配对，结束 this.sessionManager.appendCustomMessageEntry 的调用参数。末尾分号结束这条声明或语句。
+1174	} else if (	不符合自定义消息时，转而检测是不是下面列举的普通消息角色。
+1175	event.message.role === "system" ||	系统指令也是会话历史的一部分；等号右侧的双竖线表示还有其他允许的角色。
+1176	event.message.role === "user" ||	用户发给 Agent 的提问也通过这个分支写入普通消息条目。
+1177	event.message.role === "assistant" ||	模型返回的助手消息同样需要保存，供恢复对话时重建历史。
+1178	event.message.role === "toolResult"	最后一种允许的角色是工具结果，其中能保留它所对应的工具调用 ID。
+1179	) {	右圆括号与第 1174 行配对，结束 if 的条件判断（事件中的消息属于 system、user、assistant 或 toolResult 等通用角色）。左花括号开始 if 分支（事件中的消息属于 system、user、assistant 或 toolResult 等通用角色）。
+1180	// Regular LLM message - persist as SessionMessageEntry	这类可直接表示的模型消息使用 SessionMessageEntry 作为记录类型。
+1181	entryId = this.sessionManager.appendMessage(event.message);	将完整消息交给 appendMessage，接住会话管理器生成的条目 ID。
+1182	}	右花括号与第 1179 行配对，结束 if 分支（事件中的消息属于 system、user、assistant 或 toolResult 等通用角色）。
+1183	if (entryId) this._entryIdsByMessage.set(event.message, entryId);	只有真的得到 ID 才建立“消息对象 → 会话条目 ID”的映射，便于稍后按对象反查。
+1184	// Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere	终端命令、压缩摘要、分支摘要由别的入口记录，不会在此重复追加。
+1548	/**	从这里开始文档注释，说明 setActiveToolsByName 如何设置当前可用的工具。
+1549	* Set active tools by name.	这个方法用调用方提供的工具名称来切换活跃工具集合。
+1550	* Only tools in the registry can be enabled. Unknown and hidden tool names are ignored.	可选择的范围来自已注册工具，未注册和已隐藏的名字会被忽略。
+1551	* Also rebuilds the system prompt to reflect the new tool set.	工具集合改变后要同步重建系统提示，免得提示仍列出旧工具。
+1552	* Changes take effect on the next agent turn.	新选择从 Agent 的下一轮生效，当前已经发出的请求仍按原来的声明处理。
+1553	*/	到这里结束对 setActiveToolsByName 的文档注释，下一行开始相应声明。
+1554	setActiveToolsByName(toolNames: string[]): void {	参数是工具名称数组；void 表示通过修改当前会话生效，无需取得返回值。
+1555	const previous = this.getActiveToolNames();	先记住改动前有哪些工具，供稍后检测是否撤掉了任何一项。
+1556	this._setActiveTools(toolNames);	内部方法实际应用调用方给的新工具列表。
+1557	// A loadout that deactivates a tool replaces the restored one, whose pending tools are dropped.	如果新配置停用了旧工具，之前从会话恢复的待启用名单也要作废。
+1558	// One that only adds tools, like activating tool_search, keeps them.	只增添工具（例如启用 tool_search）不属于上述替换情形，原待启用项继续保留。
+1559	const active = new Set(this.getActiveToolNames());	将生效后的工具名装进 Set，方便使用 has 检查某个名字是否留下。
+1560	if (previous.some((name) => !active.has(name))) this._pendingToolNames.clear();	some 相当于 Python 的 any；只要有一个旧名字已消失，就清空待处理工具集合。
+1561	}	右花括号与第 1554 行配对，结束 setActiveToolsByName 的函数体。
+1563	private _setActiveTools(toolNames: string[]): void {	私有方法接收工具名列表，负责同步运行时的工具和提示。
+1564	const tools = this._applyToolLoadout(toolNames);	应用工具选择，把实际可用的工具定义保存在 tools。
+1565	for (const tool of tools) this._pendingToolNames.delete(tool.name);	每个已经生效的工具从待启用名单删除，避免稍后再次启用。
+1566	this._rebuildSystemPrompt(tools.map((tool) => tool.name));	用 map 提取工具名交给提示构造器，相当于 Python 的名字列表推导。
+1779	private _preparePromptAndToolLoadout(	这个内部方法为下一次请求整理工具，并按需生成一条系统更新消息。
+1780	options: NormalizedBuildSystemPromptOptions,	options 是已补齐默认值的提示配置，下面会写回实际选择的工具。
+1781	messages: AgentMessage[] = this.agent.state.messages,	默认读取 Agent 当前消息，也允许调用方提供另一组消息来计算差异。
+1782	): SystemMessage | undefined {	有变化返回 SystemMessage，无变化返回 undefined。
+1783	options.selectedTools = this._applyToolLoadout(options.selectedTools).map((tool) => tool.name);	先应用工具配置，然后用实际可用的工具名替换配置中的候选名。
+1784	// The tool list and rules must match the declarations the request carries.	提示里的工具说明和规则要与请求实际声明的工具保持一致。
+1785	options.hiddenTools = [...this._hiddenDeclarations];	用展开运算符将隐藏声明集合复制成数组，供后面的提示构造器筛选。
+1786	const sections = diffSystemPromptSections(	调用按小节比较的函数，sections 接住本次需要写进系统消息的差异。
+1787	getCurrentSystemMessage(messages)?.sections ?? {},	第一个参数是从已发历史重建的小节，历史中没有系统提示或小节时用空对象。
+1788	buildSystemPromptSections(options),	第二个参数是按本次配置生成的小节，代表期望状态。
+1789	);	右圆括号与第 1786 行配对，结束 diffSystemPromptSections 的调用参数。末尾分号结束这条声明或语句。
+1790	return sections ? { role: "system", content: "", sections, timestamp: Date.now() } : undefined;	有差异时把补丁装进带当前时间的 system 消息，正文留空；无差异就跳过这次更新。
+1791	}	右花括号与第 1782 行配对，结束 _preparePromptAndToolLoadout 的函数体。
+1828	private _installAgentForcedPromptProjection(): void {	安装一层请求前的转换逻辑，使本轮指定的完整系统提示能够生效。
+1829	const previousTransformContext = this.agent.transformContext;	保存先前的上下文转换函数，新函数仍然可以调用它。
+1830	this.agent.transformContext = async (messages, signal) => {	用异步箭头函数替换 Agent 的转换入口，每次收到待发的消息和取消信号。
+1831	const transformed = previousTransformContext ? await previousTransformContext(messages, signal) : messages;	若原来装了转换器就先等待它处理；否则直接沿用传入消息。
+1832	const forced = this._runSystemPromptOptions?.forceSystemPrompt;	可选链从本轮配置中取出强制系统提示，配置不存在也能得到 undefined。
+1833	if (forced === undefined) return transformed;	未设置强制提示时直接交回先前的转换结果；空字符串与未设置有别。
+1834	const current = getCurrentSystemMessage(transformed);	从已经转换过的历史取得当前系统消息，供保留工具和时间等信息。
+1835	const head: SystemMessage = {	为替换后的历史构造头部，并通过 SystemMessage 类型检查它具备需要的字段。
+1836	role: "system",	头部以 system 角色出现，模型适配器会按系统提示来处理。
+1837	content: forced,	将本轮强制指定的完整文本填入头部正文。
+1838	...(current?.toolsAdded ? { toolsAdded: current.toolsAdded } : {}),	若原系统消息声明了新增工具，把该声明附到新的系统消息。
+1839	timestamp: current?.timestamp ?? Date.now(),	沿用原时间戳，缺失时才读当前时钟。
+1840	};	右花括号与第 1835 行配对，结束赋给 head 的对象（role 为 system）。末尾分号结束这条声明或语句。
+1841	return [head, ...transformed.filter((message) => message.role !== "system")];	返回新数组，新的系统消息放在首位，其余消息仅保留非 system 角色，防止旧指令混入。
+1842	};	右花括号与第 1830 行配对，结束赋给 this.agent.transformContext 的回调体。末尾分号结束这条声明或语句。
+1843	}	右花括号与第 1828 行配对，结束 _installAgentForcedPromptProjection 的函数体。
+1994	const updateMessage = this._preparePromptAndToolLoadout(result.systemPromptOptions);	根据扩展处理完的提示配置和工具选择，计算本次是否需要添加系统更新。
+1995	this._runSystemPromptOptions = result.systemPromptOptions;	保存本轮配置，后续上下文转换还会读取其中的强制提示。
+1996	if (updateMessage) messages.unshift(updateMessage);	有更新才用 unshift 放到待发消息开头，类似 Python 的 insert(0, update)。
+1997	return messages;	把准备好的整批消息返回给调用者。
+2038	private async _runBeforeSettleBoundary(): Promise<boolean> {	异步返回布尔值，告诉外层这次收尾后是否还要继续运行。
+2039	if (!this._extensionRunner.hasHandlers("agent_before_settle")) return this.agent.hasQueuedMessages();	没有收尾钩子就直接查询消息队列，已有排队输入仍可驱动继续运行。
+2040	this._isBeforeSettle = true;	把会话状态置为正处在结束前边界，让并发的 abort 知道当前阶段。
+2041	this._abortDuringBeforeSettle = false;	新一次边界检查开始，先清掉旧的“收尾期间取消”标记。
+2042	try {	将收尾过程放进 try，确保稍后的 finally 在提前返回或异常时也能收拾状态。
+2043	const result = await this._extensionRunner.emitBoundary(	等待扩展分发器完成边界事件，把累积的变更和继续决定存入 result。
+2044	{ type: "agent_before_settle", outcome: this._lastActivityOutcome },	事件携带当前阶段名和最近一段运行的结果。
+2045	(entries) => this._buildBoundaryContext(entries, "agent_before_settle"),	传入回调，runner 可以针对阶段中暂存的条目重新预览上下文。
+2046	);	右圆括号与第 2043 行配对，结束 this._extensionRunner.emitBoundary 的调用参数。末尾分号结束这条声明或语句。
+2047	this._commitBoundaryDrafts(result.entries);	将扩展返回的会话条目草稿正式提交，使其进入会话记录。
+2048	this._flushPendingCustomMessages();	处理积压的自定义消息，下面检查可否续跑时就能看到这些消息。
+2049	const finalContext = this._buildBoundaryContext([], "agent_before_settle");	用空草稿列表基于已提交的最终状态再做一次上下文预览。
+2050	if (this._abortDuringBeforeSettle) return false;	若等待钩子期间收到了取消请求，立即告诉外层停止。
+2051	const shouldContinue = result.continue || this.agent.hasQueuedMessages();	扩展要求继续，或 Agent 还有排队消息，任一条件成立就产生继续意图。
+2052	if (shouldContinue && !finalContext.canContinue) {	检查最终上下文能否接着发请求，有继续意图也必须满足这个条件。
+2053	if (result.continue) this._reportInvalidBoundaryContinuation("agent_before_settle");	若无法续跑却是扩展显式请求继续，报告无效的 agent_before_settle 决定。
+2054	return false;	通知外层停止运行，拒绝这次缺乏有效上下文的继续请求。
+2055	}	右花括号与第 2052 行配对，结束 if 分支（请求了继续运行，但最终上下文已不允许继续）。
+2056	return shouldContinue;	将通过检查的继续意图返回给外层循环。
+2057	} finally {	不管前面是返回、抛错还是正常结束，退出 try 时都会执行 finally。
+2058	this._isBeforeSettle = false;	清除收尾阶段标记，防止后续事件误判当前仍在回调中。
+2059	}	右花括号与第 2057 行配对，结束 finally 清理代码块。
+2060	}	右花括号与第 2038 行配对，结束 _runBeforeSettleBoundary 的函数体。
+2145	preflightResult?.("handled");	若提供了预处理结果回调，把 handled 发给它，表示扩展已经接手输入。
+2146	return;	结束这次提交，避免把已处理过的输入再发给模型。
+2147	}	右花括号与第 2144 行配对，结束 if 分支（没有可继续处理的 processedInput）。
+2148	const { text: currentText, images: currentImages } = processedInput;	解构时把处理后的 text 和 images 在本地分别改名为 currentText 和 currentImages。
+2150	// Expand skill commands (/skill:name args) and prompt templates (/template args)	注释列出两类将在这里展开的文本入口：显式的 Skill 和斜杠提示模板。
+2151	let expandedText = currentText;	把输入处理器给出的当前文字作为后续展开的初值，let 允许连续替换它。
+2152	if (expandPromptTemplates) {	检查调用选项是否允许展开模板和技能命令。
+2153	expandedText = this._expandSkillCommand(expandedText);	先处理 /skill: 前缀，把找到的技能正文与参数拼成新的输入。
+2154	expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);	再以刚展开的文本匹配模板；展开运算符取出这一刻的模板列表。
+2155	}	右花括号与第 2152 行配对，结束 if 分支（启用了提示模板展开）。
+2157	// If streaming, queue via steer() or followUp() based on option	若正在生成回复，新输入要选 steer 或 followUp 之一入队。
+2158	if (this.isStreaming) {	检查 Agent 当前是否处于流式生成状态。
+2159	if (!options?.streamingBehavior) {	可选链读取排队策略；没有 options 或没给 streamingBehavior 都会进入这个分支。
+2160	throw new Error(	构造错误并抛出，使调用方知道这条输入尚未入队。
+2161	"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",	错误消息点明正在处理上一轮，并列出调用方可指定的两种排队方式。
+2162	);	右圆括号与第 2160 行配对，结束 new Error 的构造参数。末尾分号结束这条声明或语句。
+2163	}	右花括号与第 2159 行配对，结束 if 分支（忙碌会话中的这次输入没有指定 streamingBehavior）。
+2164	if (options.streamingBehavior === "followUp") {	若明确选择 followUp，使用后续消息队列。
+2165	await this._queueFollowUp(expandedText, currentImages);	把展开后的文本和处理过的图片加入 followUp 队列，并等待入队完成。
+2166	} else {	当前输入有排队策略但未选 followUp，走引导正在运行的 Agent 的分支。
+2167	await this._queueSteer(expandedText, currentImages);	调用 _queueSteer，把同一组文本与图片提交到 steer 队列。
+2168	}	右花括号与第 2166 行配对，结束 else 分支（上面的判断“忙碌时的输入被要求放进 follow-up 队列”未满足）。
+2169	preflightResult?.("queued");	向可选的上层回调报告 queued，说明这次提交已排队。
+2170	return;	入队后结束方法，不会紧接着又按普通提示启动一次请求。
+2232	private _expandSkillCommand(text: string): string {	展开单条 Skill 命令；入参和返回值都是字符串。
+2233	if (!text.startsWith("/skill:")) return text;	不以 /skill: 开头的普通文字直接返回。
+2235	const spaceIndex = text.indexOf(" ");	找第一个空格的位置，用来分隔技能名字和尾随参数，未找到时为 -1。
+2236	const skillName = spaceIndex === -1 ? text.slice(7) : text.slice(7, spaceIndex);	跳过前缀的 7 个字符；有空格时切到空格之前，否则取剩余整段作为技能名。
+2237	const args = spaceIndex === -1 ? "" : text.slice(spaceIndex + 1).trim();	没有空格就使用空参数；有空格则去掉分隔处并修剪两端空白。
+2239	const skill = this.resourceLoader.getSkills().skills.find((s) => s.name === skillName);	在资源加载器已发现的技能里找第一个名字匹配的条目。
+2240	if (!skill) return text; // Unknown skill, pass through	未发现技能就原样传递用户文本，保留后续输入处理的机会。
+2242	try {	将技能文件的实际读取和展开置于 try 中，准备处理文件访问错误。
+2243	const content = readFileSync(skill.filePath, "utf-8");	根据加载器记录的文件路径同步读取 UTF-8 文字，content 此时含文件头和正文。
+2244	const body = stripFrontmatter(content).trim();	去掉 Markdown 的元数据文件头，再修剪首尾空白得到正文。
+2245	const skillBlock = `<skill name="${skill.name}" location="${skill.filePath}">\nReferences are relative to ${skill.baseDir}.\n\n${body}\n</skill>`;	用模板字符串组装技能块，包含名字、来源路径、引用文件的基准目录和实际正文。
+2246	return args ? `${skillBlock}\n\n${args}` : skillBlock;	有用户参数时将其另起一段接在技能块之后，否则直接返回技能块。
+2519	async abort(): Promise<void> {	abort 是异步取消入口；等待它只表示取消流程完成，无业务返回值。
+2520	if (this._isAgentRunActive) {	检查 Agent 当前是否有活跃的运行，以决定需不需要记下本轮的取消意图。
+2521	this._agentRunAbortRequested = true;	在活跃会话上登记取消请求，后面判断该轮结果时仍能识别主动取消。
+2522	}	右花括号与第 2520 行配对，结束 if 分支（当前 AgentSession 仍在进行低层 Agent 运行）。
+2523	this.abortRetry();	取消可能正在等待执行的自动重试。
+2524	this.abortCompaction();	单独取消可能运行中的上下文压缩任务。
+2525	this.abortBranchSummary();	也向当前分支摘要生成流程发送取消信号。
+2526	if (this._isBeforeSettle) this._abortDuringBeforeSettle = true;	若正处在收尾钩子阶段，设置标记防止它随后再发起一轮。
+2527	this.agent.abort();	将取消请求送给核心 Agent。
+2528	await this.waitForIdle();	等到运行恢复空闲后，abort 返回的 Promise 才完成。
+2529	}	右花括号与第 2519 行配对，结束 abort 的函数体。
+3092	const willRetry = assistantMessage.stopReason !== "stop";	以助手消息的 stopReason 判断要不要重试；正常 stop 表示这段回复已经结束。
+3094	// Case 2: the response completed successfully. Compact, but do not retry because	这里讨论助手已正常结束的情形，仍可能需要压缩，但无需重新请求该回复。
+3095	// agent.continue() cannot continue from a completed assistant response.	原因是 agent.continue() 无法从已经完成的助手回复再接续一次相同回合。
+3096	if (!willRetry) {	当上面算出的 willRetry 为 false 时选择只压缩的路径。
+3097	return await this._runAutoCompaction("overflow", false);	启动 overflow 自动压缩，第二个参数 false 告知后续不用重试，等待并返回处理结果。
+3098	}	右花括号与第 3096 行配对，结束 if 分支（本次失败之后不会自动重试）。
+3100	if (this._overflowRecoveryAttempted) {	检查本轮是否已经尝试过一次溢出恢复，以免压缩和重试反复发生。
+3101	const errorMessage = contextOverflow	根据 contextOverflow 标志选择描述本次恢复失败的错误文字。
+3102	? "Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model."	若是上下文窗口溢出，告知一次压缩重试仍失败，并提示缩短上下文或换大窗口模型。
+3103	: "Truncated response recovery failed after one compact-and-retry attempt.";	否则报告的是回复截断后的恢复失败，和上下文太长区分开。
+3104	this._emit({	把接下来组装的事件交给会话的事件分发方法。
+3105	type: "compaction_end",	以 compaction_end 作为类型，供监听者更新压缩状态。
+3106	reason: "overflow",	reason 记录触发这一压缩流程的原因 overflow。
+
+@ packages/coding-agent/src/core/compaction/compaction.ts
+126	export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {	导出一组符合 CompactionSettings 接口的默认值，用户设置可覆盖这些值。
+127	enabled: true,	默认打开自动压缩判断。
+128	reserveTokens: 16384,	给上下文窗口预留 16384 个 token，后面的阈值函数用窗口大小减去这个数。
+129	keepRecentTokens: 20000,	选择摘要边界时希望保住最近约 20000 个 token 的原始消息。
+130	};	右花括号与第 126 行配对，结束赋给 DEFAULT_COMPACTION_SETTINGS 的对象（含 enabled、reserveTokens、keepRecentTokens）。末尾分号结束这条声明或语句。
+244	const usageEntryIndex = usageEntryId ? branchEntries.findIndex((entry) => entry.id === usageEntryId) : -1;	在当前分支的原始条目中定位用量报告对应的条目；没有 ID 或未命中时为 -1。
+245	let latestInvalidatingEntryIndex = -1;	初始值 -1 表示还没发现会影响用量基准的条目。
+246	for (let i = branchEntries.length - 1; i >= 0; i--) {	从分支最后一个下标向 0 倒序遍历，以便先找到最近一次使旧用量失效的变动。
+247	const entry = branchEntries[i];	用当前下标取出会话条目，下面根据它的 type 判断。
+248	if (entry.type === "context_edit" || entry.type === "compaction") {	上下文编辑和压缩都会改变真正发给模型的前缀，遇到其中之一就命中。
+249	latestInvalidatingEntryIndex = i;	保存这个条目在分支上的位置，以便跟用量报告的位置比较。
+250	break;	终止倒序遍历，避免更早的变化覆盖刚找到的最近位置。
+251	}	右花括号与第 248 行配对，结束 if 分支（当前条目是上下文编辑或压缩记录）。
+252	}	右花括号与第 246 行配对，结束以 i >= 0 为继续条件的 for 循环体。
+253	if (usageEntryIndex > latestInvalidatingEntryIndex) return estimate;	用量报告的位置晚于最近的改写时才沿用基于服务商用量的估计。
+254	}	右花括号与第 232 行配对，结束 if 分支（上下文估算找到了最近一次实际用量的消息下标）。
+256	const currentSystem = getCurrentSystemMessage(projection.messages);	从投影后的消息中重建当前有效的系统提示，避免把多个历史版本全部计入。
+257	let tokens = currentSystem ? estimateTokens(currentSystem) : 0;	若有系统提示先估算其 token 作为起点，无系统提示则从零开始。
+258	for (const message of projection.messages) {	按序遍历投影后真正可见的消息列表，为本地用量估算累加。
+259	if (message.role !== "system") tokens += estimateTokens(message);	仅给非 system 消息增加估计值，因为有效系统提示已经单独计入。
+260	}	右花括号与第 258 行配对，结束从 projection.messages 逐项取出 message 的循环体。
+261	return { tokens, usageTokens: 0, trailingTokens: tokens, lastUsageIndex: null };	返回没有服务商基准的估算：总量全归入 trailingTokens，用 null 标记无用量消息下标。
+267	export function shouldCompact(contextTokens: number, contextWindow: number, settings: CompactionSettings): boolean {	这个布尔函数把当前占用、模型窗口及压缩设置作为输入，调用结果决定是否触发阈值压缩。
+268	if (!settings.enabled) return false;	设置禁用了压缩时直接返回 false，再多的估计用量也不会在这里触发。
+269	return contextTokens > contextWindow - settings.reserveTokens;	严格大于“窗口减预留量”才触发，正好等于这条线时仍返回 false。
+270	}	右花括号与第 267 行配对，结束 shouldCompact 的函数体。
+351	function isCutPointMessage(message: AgentMessage): boolean {	判断一条消息能否作为保留历史的起点，入参是一条 Agent 内部消息。
+352	switch (message.role) {	用角色做多路分支；连续的 case 可以共享同一个返回值。
+353	case "user":	用户提问可以作保留区间的起点，匹配后沿用下面共享的返回语句。
+354	case "assistant":	助手消息也可作为切点；若切开了一轮，后续另行补齐前半轮的上下文。
+355	case "bashExecution":	终端命令执行记录 bashExecution 属于允许作为保留起点的消息之一。
+356	case "custom":	扩展产生的 custom 消息也走允许切分的分支。
+357	case "branchSummary":	内部的分支摘要消息可以作为一条完整记录开始保留。
+358	case "compactionSummary":	compactionSummary 这一消息角色也列在允许集合中，外层还会额外检查源条目类型。
+359	return true;	给上面连续出现的这些 case 统一返回 true，表明消息角色允许在此切分。
+360	case "toolResult":	工具结果角色有自己单独的分支，避免误当作独立对话的开头。
+361	return false;	对 toolResult 返回 false，把与工具调用配对的责任保留给切点选择逻辑。
+362	}	右花括号与第 352 行配对，结束按 message.role 分支的 switch 结构。
+363	return false;	其余未列出的角色也不能作为切点。
+795	const cutPoints: number[] = [];	这个数值数组存放允许切开的条目下标，初始为空。
+796	for (let i = startIndex; i < endIndex; i++) {	从左边界开始逐项检查候选，endIndex 是不包含在内的右边界。
+797	const entry = entries[i];	取出这一位置的投影条目，条目能包含不止一条模型消息。
+798	if (entry.sourceEntry.type !== "compaction" && entry.messages.some(isCutPointMessage)) cutPoints.push(i);	跳过原始类型为 compaction 的条目；其余条目只要有一条消息适合当起点，就记下下标。
+799	}	右花括号与第 796 行配对，结束以 i < endIndex 为继续条件的 for 循环体。
+800	if (cutPoints.length === 0) {	检查整个区间是否连一个合法切点都没有。
+801	return { firstKeptEntryIndex: startIndex, turnStartIndex: -1, isSplitTurn: false };	没有切点时以 startIndex 作为保留起点，-1 及 false 表明不用单独处理半轮前缀。
+802	}	右花括号与第 800 行配对，结束 if 分支（没有可用于切分会话的候选位置）。
+804	let accumulatedTokens = 0;	初始化尾部用量计数器，随后从最新消息向前累加。
+805	let exceededBudget = false;	另设布尔标志，初始表示尚未达到近期保留预算。
+806	let cutIndex = cutPoints[0];	默认选择最早的合法切点；如果回溯达到预算，后面会改选。
+807	for (let i = endIndex - 1; i >= startIndex; i--) {	从最后一条倒着走，依次计算越来越长的近期尾部。
+808	const messageTokens = entries[i].messages.reduce((sum, message) => sum + estimateTokens(message), 0);	reduce 以 0 为初值，把同一条目贡献的每条消息的估计用量相加，类似 Python 的 sum。
+809	if (messageTokens === 0) continue;	没有 token 贡献的条目直接略过，继续向前寻找。
+810	accumulatedTokens += messageTokens;	将当前条目估算出的 token 数加到近期尾部的总量。
+811	if (accumulatedTokens >= keepRecentTokens) {	已积累的尾部用量大于或正好等于预算时，开始确定在哪里切开。
+812	exceededBudget = true;	记下已触碰预算，以便后续根据是否达标解释所选边界。
+813	cutIndex = cutPoints.find((candidate) => candidate >= i) ?? cutPoints[cutPoints.length - 1];	找到不早于当前位置的第一个合法切点；没有就回退到最后一个候选。
+814	break;	已经确定切点，退出倒序遍历。
+815	}	右花括号与第 811 行配对，结束 if 分支（最近部分累积的 token 已达到保留预算）。
+816	}	右花括号与第 807 行配对，结束以 i >= startIndex 为继续条件的 for 循环体。
+876	let previousSummary: string | undefined;	previousSummary 暂未赋值；若存在先前的压缩，稍后会成为生成新摘要的输入。
+877	let boundaryStart = 0;	初始假设从投影开头寻找这次要处理的区间。
+878	if (prevCompactionIndex >= 0) {	小于 0 表示没找到旧压缩记录；非负位置则可以读取旧摘要。
+879	previousSummary = (projectedEntries[prevCompactionIndex].sourceEntry as CompactionEntry).summary;	从投影取回原始的 CompactionEntry，as 让 TS 允许访问它的 summary 属性。
+880	// The canonical projection has already selected the previous compaction's retained tail.	先前压缩保留的尾部已经由会话投影选好，这一步无需再还原已被概括的内容。
+881	boundaryStart = prevCompactionIndex + 1;	在旧压缩条目的下一个位置开始挑选本次切点。
+882	}	右花括号与第 878 行配对，结束 if 分支（历史里确实存在前一次压缩记录）。
+883	const boundaryEnd = projectedEntries.length;	以投影长度作区间右端点，即最后一个有效下标再加一。
+884	const tokensBefore = estimateProjectedContextTokens(projection, pathEntries).tokens;	对这条分支现在实际可见的上下文估算总量，作为压缩前的基数。
+885	const cutPoint = findProjectedCutPoint(projectedEntries, boundaryStart, boundaryEnd, settings.keepRecentTokens);	按边界和近期预算调用切点选择器，得到保留起点以及本轮是否被切开。
+887	const firstKeptEntry = projectedEntries[cutPoint.firstKeptEntryIndex]?.sourceEntry;	以选出的下标查投影条目，通过可选链取得其原始会话条目。
+888	if (!firstKeptEntry?.id) return undefined;	第一条要保留的记录缺失或没有 ID 时，直接返回 undefined，无法建立可回放的锚点。
+889	const firstKeptEntryId = firstKeptEntry.id;	提取已确认存在的 ID，留给稍后构造压缩条目。
+890	const historyEnd = cutPoint.isSplitTurn ? cutPoint.turnStartIndex : cutPoint.firstKeptEntryIndex;	若切在一个回合中间，完整历史止于该回合开头；否则止于第一条保留条目。
+976	// Generate summaries and merge into one	接下来生成摘要，在存在半轮前缀时还需把两个来源的文字合起来。
+977	let summary: string;	summary 留给最终的完整摘要文字，由接下来的相应分支赋值。
+978	let summaryUsage: Usage;	summaryUsage 另外记录摘要生成请求的用量。
+980	if (isSplitTurn && turnPrefixMessages.length > 0) {	只有切开一个回合且确实有回合前缀消息时，才走分两部分生成摘要的路径。
+981	let historyText = previousSummary ?? "No prior history.";	历史部分先沿用旧摘要，缺失时用文字标明尚无先前历史。
+982	let historyUsage: Usage | undefined;	历史摘要可能无需重新请求模型，因此其用量允许为 undefined。
+983	if (messagesToSummarize.length > 0) {	检查历史部分是否有待概括的消息，无历史可概括就能省去一次模型调用。
+984	const historyResult = await generateSummaryWithUsage(	发起历史摘要生成并等待其完成，historyResult 将同时包含文本和用量。
+985	messagesToSummarize,	把当前需要概括的历史消息数组作为这个函数的第一项输入。
+986	model,	用配置好的模型来生成摘要。
+987	undefined,	这个位置曾用于 reserveTokens，为兼容旧调用保留；当前显式传 undefined。
+988	apiKey,	将调用方配置的模型 API 凭据转交给摘要请求。
+989	headers,	传入这次请求应携带的附加 HTTP 头。
+1016	);	右圆括号与第 1003 行配对，结束 generateTurnPrefixSummary 的调用参数。末尾分号结束这条声明或语句。
+1017	// Merge into single summary	此处准备将较早的历史和被切开的当前轮前半段写成一份摘要。
+1018	summary = `${historyText}\n\n---\n\n**Turn Context (split turn):**\n\n${turnPrefixResult.text}`;	先放历史摘要，再插入分隔线与半轮标题，最后拼入 turnPrefixResult.text。
+1019	summaryUsage = historyUsage ? combineUsage(historyUsage, turnPrefixResult.usage) : turnPrefixResult.usage;	若两部分都发过模型请求，用量要相加；否则只记半轮摘要的用量。
+1020	} else {	转入不需要分别总结半轮前缀的情况。
+1021	// Just generate history summary	这里执行单份历史摘要流程，无需另生成半轮摘要。
+1022	const result = await generateSummaryWithUsage(	等待普通历史摘要调用，并在 result 中接收文本和用量。
+1023	messagesToSummarize,	将准备阶段选出的待总结消息传给单份摘要函数。
+1024	model,	指定由哪个模型完成这次总结。
+1042	// Compute file lists and append to summary	下面单独根据追踪记录计算文件清单，并准备附到已生成的摘要。
+1043	const { readFiles, modifiedFiles } = computeFileLists(fileOps);	对 fileOps 调用 computeFileLists，以解构取得只读文件和修改过的文件两份列表。
+1044	summary += formatFileOperations(readFiles, modifiedFiles);	将两份清单格式化为文本并追加到已有摘要的末尾。
+1046	if (!firstKeptEntryId) {	检查用于定位保留尾部的 ID 是否存在。
+1047	throw new Error("First kept entry has no UUID - session may need migration");	无法定位时抛出错误，提示旧会话可能需要迁移，阻止保存无法重建的摘要。
+1048	}	右花括号与第 1046 行配对，结束 if 分支（没有找到保留区首条消息的 ID）。
+1050	return {	开始返回压缩结果对象，调用方可用其中的信息写会话条目。
+1051	summary,	字段缩写把刚合成的摘要字符串保存为结果的 summary。
+1052	firstKeptEntryId,	保存保留边界的条目 ID，恢复时按 ID 查找应拼回的原始尾部。
+1053	tokensBefore,	保存压缩动作之前的上下文用量估算，供之后展示本次压缩处理的规模。
+1054	usage: summaryUsage,	存放本次生成摘要所用的用量，和压缩前上下文大小是两组数字。
+1055	details: { readFiles, modifiedFiles } as CompactionDetails,	文件列表另存为结构化详情，调用方不必再从摘要文本解析路径。
+
+@ packages/coding-agent/src/core/compaction/utils.ts
+93	/** Maximum characters for a tool result in serialized summaries. */	注释限定这个长度上限适用于摘要转写里的单条工具结果。
+94	const TOOL_RESULT_MAX_CHARS = 2000;	将上限定为 2000，按 JS 字符串长度计算，跟模型计费的 token 是不同单位。
+96	/**	从这里开始文档注释，说明 truncateForSummary 如何裁剪供摘要使用的文本。
+97	* Truncate text to a maximum character length for summarization.	这段函数文档说明输入文本会按调用方给的最大长度缩短。
+98	* Keeps the beginning and appends a truncation marker.	截断时保留的是开头，末尾另外加标记提醒读者原文还有后续内容。
+99	*/	到这里结束对 truncateForSummary 的文档注释，下一行开始相应声明。
+100	function truncateForSummary(text: string, maxChars: number): string {	这个内部函数接收文本与上限，返回供摘要模型阅读的字符串。
+101	if (text.length <= maxChars) return text;	文本长度没有超过上限就直接返回原文。
+102	const truncatedChars = text.length - maxChars;	计算原长度与预算的差值，作为省略了多少 UTF-16 码元的计数。
+103	return `${text.slice(0, maxChars)}\n\n[... ${truncatedChars} more characters truncated]`;	slice 从开头取到 maxChars 之前，再隔一空行写上截断计数。
+104	}	右花括号与第 100 行配对，结束 truncateForSummary 的函数体。
+120	export function serializeConversation(messages: Message[]): string {	导出的转换函数接收整组标准消息，输出一段可以写入摘要请求的文字。
+121	const parts: string[] = [];	分别积累每个角色或每批工具调用的文本段，最后再统一连接。
+123	for (const msg of messages) {	逐条读取待总结的历史，顺序沿用输入的消息数组。
+124	if (msg.role === "user") {	匹配 user 时按用户发言的方式提取正文。
+125	const content = contentText(msg.content, "");	从用户消息的 content 中拿出文字内容，空字符串作为所传的连接参数。
+126	if (content) parts.push(`[User]: ${content}`);	有实际正文才向 parts 追加一段带 User 标识的文本。
+127	} else if (msg.role === "assistant") {	遇到 assistant 角色改走助手处理分支，同时考虑正文和工具调用。
+128	const toolCalls: string[] = [];	为当前这条助手消息新建工具调用文本列表，避免与下一条助手消息混在一起。
+130	for (const block of msg.content) {	助手的 content 由多个内容块组成，按原顺序逐个检查。
+131	if (block.type === "toolCall") {	只处理 type 为 toolCall 的块，以便提取本次动作名称和参数。
+132	const args = block.arguments as Record<string, unknown>;	将调用参数视为一个“字符串键、值类型未知”的字典，运行时仍是同一个对象。
+133	const argsStr = Object.entries(args)	Object.entries 枚举参数对象的键值对，相当于遍历 Python 的 dict.items()。
+134	.map(([k, v]) => `${k}=${JSON.stringify(v)}`)	将每对键值解构为 k 和 v；值编码成 JSON，再插入“键=值”的模板。
+135	.join(", ");	用逗号加空格连接所有参数文字，得到一次工具调用的参数部分。
+136	toolCalls.push(`${block.name}(${argsStr})`);	将工具名和这行参数拼成一次调用，追加到当前助手消息的调用清单。
+137	}	右花括号与第 131 行配对，结束 if 分支（接收到的助手内容块是工具调用块）。
+138	}	右花括号与第 130 行配对，结束从 msg.content 逐项取出 block 的循环体。
+140	if (msg.content.some((block) => block.type === "text")) {	some 检查是否至少有一个普通 text 块，防止纯工具调用生成空的助手文字段。
+141	parts.push(`[Assistant]: ${contentText(msg.content)}`);	把提取出的助手可见正文放入 parts，前缀标明其来自 Assistant。
+142	}	右花括号与第 140 行配对，结束 if 分支（助手内容中至少有一块文字）。
+143	if (toolCalls.length > 0) {	检查前面是否收集到至少一个工具调用。
+144	parts.push(`[Assistant tool calls]: ${toolCalls.join("; ")}`);	在单独的一段中用分号连接本条助手消息请求过的工具。
+145	}	右花括号与第 143 行配对，结束 if 分支（这条助手回复中至少有一项工具调用）。
+146	} else if (msg.role === "toolResult") {	匹配工具执行返回的 toolResult 角色，转入结果转写流程。
+147	const content = contentText(msg.content, "");	从工具结果的内容块中取文字，以空串作为传入的分隔参数。
+148	if (content) {	工具结果没有可写的文字时跳过这项，不产生空标签。
+149	parts.push(`[Tool result]: ${truncateForSummary(content, TOOL_RESULT_MAX_CHARS)}`);	先按上限截断，再用 Tool result 作前缀存入摘要模型将读到的段落列表。
+150	}	右花括号与第 148 行配对，结束 if 分支（已取得可用的正文 content）。
+151	}	右花括号与第 146 行配对，结束 if 分支（当前遍历的消息是工具结果）。
+152	}	右花括号与第 123 行配对，结束从 messages 逐项取出 msg 的循环体。
+154	return parts.join("\n\n");	返回各段用两个换行隔开的字符串，保留顺序也方便摘要模型识别角色。
+155	}	右花括号与第 120 行配对，结束 serializeConversation 的函数体。
+
+@ packages/coding-agent/src/core/extensions/loader.ts
+274	const api = {	开始构造扩展工厂收到的 api 对象，后面的 on、registerTool 都是它的方法。
+275	// Registration methods - write to extension	这里的登记操作写进当前 extension 对象，各扩展分别保有自己的注册数据。
+276	on(event: string, handler: HandlerFn): () => void {	on 接收事件名和处理函数；返回值类型也是函数，稍后调用它可以取消订阅。
+277	assertActive();	确认注册环境仍有效，防止已经弃用的扩展继续登记事件。
+278	const registeredHandler: HandlerFn = (...args) => handler(...args);	创建每次注册专属的包装函数；...args 收集收到的参数，再按原样交给 handler。
+279	const list = extension.handlers.get(event) ?? [];	从按事件名分组的映射中取监听列表；首次订阅则创建空列表。
+280	list.push(registeredHandler);	将本次注册专属的包装函数加入监听者列表末尾。
+281	extension.handlers.set(event, list);	将补充后的列表按事件名写回映射，首次订阅产生的空列表因此正式挂到该事件下。
+283	return () => {	返回一个闭包，稍后调用时仍记得本次的事件名和包装函数。
+284	const handlers = extension.handlers.get(event);	取消注册时，从同一扩展重新取得该事件现在的监听列表。
+285	if (!handlers) return;	如果整组监听者已经被移除就直接返回，使重复取消不会报错。
+286	const handlerIndex = handlers.indexOf(registeredHandler);	用 indexOf 查询当初这个包装函数所在的位置，按函数对象本身匹配。
+287	if (handlerIndex === -1) return;	查不到时索引为 -1，表示这份注册已经不存在，无需删除。
+288	handlers.splice(handlerIndex, 1);	splice 从该下标原地移除一个函数，其他订阅继续存在。
+289	if (handlers.length === 0) extension.handlers.delete(event);	最后一个订阅也移除后，把没有监听者的事件键一并删掉。
+290	};	右花括号与第 283 行配对，结束作为返回值的箭头函数体。末尾分号结束这条声明或语句。
+293	registerTool(tool: ToolDefinition): void {	接收完整的工具定义，登记工作通过修改扩展的注册表生效。
+294	assertActive();	登记工具前也要确认当前扩展 API 仍然有效。
+295	if (typeof tool.parameters !== "object" || tool.parameters === null || Array.isArray(tool.parameters)) {	联合检查排除非对象、null 和数组，工具参数说明在这里必须是对象形态。
+296	throw new Error(	参数 schema 形态无效时中止注册并抛出异常。
+297	`Tool "${tool.name}" registered by extension "${extension.path}" must define an object parameter schema.`,	报错文字列出工具名、注册它的扩展路径，以及参数必须使用对象 schema 的要求。
+298	);	右圆括号与第 296 行配对，结束 new Error 的构造参数。末尾分号结束这条声明或语句。
+299	}	右花括号与第 295 行配对，结束 if 分支（工具声明的参数模式是非对象、null 或数组）。
+300	extension.tools.set(tool.name, {	开始写入扩展的工具映射，查找键是 tool.name。
+301	definition: tool,	definition 保存工具定义对象本身，其中包含参数说明和执行方法。
+302	sourceInfo: extension.sourceInfo,	sourceInfo 记录扩展的来源，之后可追踪这一定义由谁提供。
+303	});	右花括号与第 300 行配对，结束传给 extension.tools.set 的对象（含 definition、sourceInfo）。右圆括号与第 300 行配对，结束 extension.tools.set 的调用参数。
+304	runtime.refreshTools();	通知运行时刷新工具，使新登记的定义进入工具清单。
+305	},	右花括号与第 293 行配对，结束 registerTool 的函数体。末尾逗号分隔列表中的项目。
+622	eventBus: EventBus,	加载器需要事件总线，扩展 API 会通过它处理扩展间的事件。
+623	runtime: ExtensionRuntime,	传入扩展运行时，提供加载后与会话运行环境交互所需的能力。
+624	): Promise<Extension> {	返回值为 Promise，加载完成后得到登记好内容的 Extension。
+625	const extension = createExtension(extensionPath, resolvedPath);	根据调用时给的路径和解析后的路径，先建立这一扩展的注册容器。
+626	const load = createExtensionAPI(extension, runtime, cwd, eventBus);	以扩展、运行时、工作目录和事件总线创建受加载生命周期管理的 API。
+627	try {	把接下来可能失败的工厂调用和提交动作放在同一异常处理范围。
+628	await factory(load.api);	把实际构造的 load.api 作为参数传给工厂并等待；工厂在这个阶段登记能力。
+629	load.commit();	工厂正常结束后提交其加载期间暂存的改动。
+630	} catch (error) {	工厂或提交阶段抛错时以 error 接住异常，开始清理。
+631	load.discard();	丢弃尚未生效的注册，避免部分加载的扩展残留。
+632	throw error;	将原异常继续向外抛，让更上层的加载流程知道这个扩展失败。
+633	}	右花括号与第 630 行配对，结束 catch 异常处理块（异常变量 error）。
+634	time(`${extensionPath} factory`, "extensions");	以扩展路径标出工厂加载的计时点，供性能诊断。
+635	return extension;	返回已经装载并提交注册的扩展对象。
+
+@ packages/coding-agent/src/core/extensions/runner.ts
+1190	async emitToolResult(event: ToolResultEvent): Promise<ToolResultEventResult | undefined> {	这个异步分发器接收工具已执行完的事件，返回扩展对结果的修改，也可能没有修改。
+1191	const ctx = this.createContext();	为这次分发创建扩展可使用的会话上下文。
+1192	const currentEvent: ToolResultEvent = { ...event };	用展开语法浅复制事件的外层属性，使后续监听者看到逐步修改的这一份对象。
+1193	let modified = false;	从“尚未修改”开始，只有监听者交回要更新的字段才改变标记。
+1195	for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "tool_result")) {	对 tool_result 监听列表取快照，再逐个取出扩展及其监听函数，避免本轮遍历受注册变化干扰。
+1196	for (const handler of handlers) {	在当前扩展内部依登记顺序逐个取出 tool_result 监听函数。
+1197	try {	为单个监听函数划出异常处理范围，一个监听者失败时能单独记录其错误。
+1198	const handlerResult = (await handler(currentEvent, ctx)) as ToolResultEventResult | undefined;	带上当前版本的事件和会话上下文调用监听者，等待它交回可选的修改。
+1199	if (!handlerResult) continue;	没有返回更新就跳过本次处理，继续通知下一个监听者。
+1201	if (handlerResult.content !== undefined) {	通过和 undefined 比较判断是否明确给了新正文，空内容数组也算一次替换。
+1202	currentEvent.content = handlerResult.content;	将新正文保存到当前事件，后续监听者会读取这个版本。
+1203	// Structured content that is not replaced along with the content may no longer match it.	文字已变化时旧的结构化数据可能描述的是另一份结果，下面要处理这个关联。
+1204	if (handlerResult.structuredContent === undefined) delete currentEvent.structuredContent;	监听者没有同时提供新的结构化内容时，直接删除旧字段。
+1205	modified = true;	将已经改过正文记下来，以便分发完后交回修改结果。
+1206	}	右花括号与第 1201 行配对，结束 if 分支（扩展明确给出了新的 content 字段）。
+1207	if (handlerResult.details !== undefined) {	检查监听者是否提供了新的 details；省略这个字段时保留原值。
+1208	currentEvent.details = handlerResult.details;	将监听者给的额外详情写到事件里，供界面或后面的扩展使用。
+1209	modified = true;	仅改详情也算结果变化，需要标记以便最后向上传回。
+1210	}	右花括号与第 1207 行配对，结束 if 分支（扩展明确给出了新的 details 字段）。
+1211	if (handlerResult.structuredContent !== undefined) {	检查这次返回值是否有明确的机器可读内容。
+1212	currentEvent.structuredContent = handlerResult.structuredContent;	将新的 structuredContent 存入事件，可与已更新的正文配套。
+1213	modified = true;	记录结构化内容已经被替换，即使其他字段都没变。
+1214	}	右花括号与第 1211 行配对，结束 if 分支（扩展明确给出了新的 structuredContent 字段）。
+1215	if (handlerResult.isError !== undefined) {	比较 undefined 而非真假，显式将 isError 改为 false 也能被识别。
+1216	currentEvent.isError = handlerResult.isError;	将扩展选择的新错误状态写入当前工具结果。
+1217	modified = true;	标记错误状态的修改需要随最终结果一起返回。
+1249	async emitToolCall(event: ToolCallEvent): Promise<ToolCallEventResult | undefined> {	执行工具前分发 tool_call 事件，异步返回允许、阻止等决定，或没有决定。
+1250	const ctx = this.createContext();	创建供本次 tool_call 监听者共享的扩展上下文。
+1251	let result: ToolCallEventResult | undefined;	为最后一个有效决定留变量，无监听者表态时它保持 undefined。
+1253	for (const { handlers } of snapshotEventHandlers(this.extensions, "tool_call")) {	在开始分发时取得 tool_call 监听快照，依所属扩展逐组处理。
+1254	for (const handler of handlers) {	取出一组内的各个函数，顺序沿用它们登记的顺序。
+1255	const handlerResult = await handler(event, ctx);	传入工具调用事件及上下文，await 使下一个监听者等到当前处理完成。
+1257	if (handlerResult) {	只有回调确实交回决定时，才替换之前的结果。
+1258	result = handlerResult as ToolCallEventResult;	把这份返回按 ToolCallEventResult 的结构暂存，供下一行检查 block。
+1259	if (result.block) {	检查这个监听者是否要求阻止执行工具。
+1260	return result;	已阻止就立即结束本次事件分发，余下监听者不会再收到此次调用。
+1261	}	右花括号与第 1259 行配对，结束 if 分支（扩展结果明确要求阻止操作）。
+1262	}	右花括号与第 1257 行配对，结束 if 分支（扩展处理器确实给出了返回结果）。
+1263	}	右花括号与第 1254 行配对，结束从 handlers 逐项取出 handler 的循环体。
+1264	}	右花括号与第 1253 行配对，结束从 snapshotEventHandlers(this.extensions, "too… 逐项取出 { handlers } 的循环体。
+1266	return result;	如果没人阻止，返回最后一次收到的决定；无人表态时它仍为 undefined。
+1267	}	右花括号与第 1249 行配对，结束 emitToolCall 的函数体。
+1454	const handlerResult = await handler(event, ctx);	扩展在 Agent 开始前读取事件和上下文，本行等待其返回。
+1456	if (handlerResult) {	扩展若没有返回任何内容，就没有启动前变更需要应用。
+1457	const result = handlerResult as BeforeAgentStartEventResult;	将有内容的返回值按启动前事件的类型读取，以便访问 message 和 systemPrompt。
+1458	if (result.message) messages.push(result.message);	若扩展还提供了一条消息，把它追加进本轮要使用的消息列表。
+1459	if (result.systemPrompt !== undefined) {	判断是否明确提供 systemPrompt，允许使用空字符串作为完整覆盖。
+1460	currentOptions.forceSystemPrompt = result.systemPrompt;	将提供的文字保存到本轮配置的 forceSystemPrompt，供构造模型上下文时读取。
+1461	}	右花括号与第 1459 行配对，结束 if 分支（扩展明确返回了一个新的系统提示）。
+1462	}	右花括号与第 1456 行配对，结束 if 分支（扩展处理器确实给出了返回结果）。
+
+@ packages/coding-agent/src/core/extensions/types.ts
+1035	export interface BoundaryState {	BoundaryState 是生命周期边界事件携带的状态接口，约束对象的形状。
+1036	entries: SessionBoundaryDraft[];	entries 保存当前累积的会话条目草稿，每项都要符合 SessionBoundaryDraft。
+1037	continue: boolean;	continue 布尔值表示当前是否已提出继续请求。
+1038	context: BoundaryContextPreview;	context 是将这些草稿纳入后的上下文预览，供监听者判断可否继续。
+1039	outcome: AgentActivityOutcome;	outcome 描述刚刚一段 Agent 活动的结果。
+1040	}	右花括号与第 1035 行配对，结束 BoundaryState 接口的字段与方法声明。
+1042	export interface BoundaryResult {	BoundaryResult 定义回调交回宿主的修改，可只填写需要改的字段。
+1043	entries?: SessionBoundaryDraft[];	entries 带问号，处理函数可以选择提供一批条目草稿。
+1044	continue?: boolean;	continue 也可省略，显式给出布尔值才能表达这一项决定。
+1045	}	右花括号与第 1042 行配对，结束 BoundaryResult 接口的字段与方法声明。
+1047	/** Fired before final settlement. May append entries and ensure one next provider request. */	注释定义最后一次结算前的扩展时机，此时还可以追加条目、提出再请求一次模型。
+1048	export interface AgentBeforeSettleEvent extends BoundaryState {	这类事件继承 BoundaryState，因此监听者可以读取草稿、活动结果和上下文预览。
+1049	type: "agent_before_settle";	固定字符串是事件判别字段，监听者按 agent_before_settle 订阅这一时机。
+1050	}	右花括号与第 1048 行配对，结束 AgentBeforeSettleEvent 接口的字段与方法声明。
+1052	/** Fired after an agent run has fully settled and no automatic retry, compaction, or queued continuation will run. */	只有自动重试、自动压缩和排队续跑都已结束，才发出下面的最终事件。
+1053	export interface AgentSettledEvent {	声明 AgentSettledEvent 的对象结构，供最终完成的监听者接收。
+
+@ packages/coding-agent/src/core/messages.ts
+162	case "custom": {	根据内部消息角色匹配由扩展产生的 custom 消息。
+163	const content = typeof m.content === "string" ? [{ type: "text" as const, text: m.content }] : m.content;	纯字符串被包成一个 text 内容块；原本就是内容数组则沿用。as const 保留 text 这个字面类型。
+164	return {	开始构造模型适配器能理解的标准消息对象。
+165	role: "user",	将扩展消息放入模型协议的 user 角色，原始来源保留在会话记录中。
+166	content,	使用上面转换好的内容数组作为消息正文，字段缩写等同于 content: content。
+167	timestamp: m.timestamp,	复用这条扩展消息的时间戳，保留它在历史中的发生时间。
+168	};	右花括号与第 164 行配对，结束 messages.map 的回调 返回的对象（role 为 user）。末尾分号结束这条声明或语句。
+169	}	右花括号与第 162 行配对，结束 case "custom" 的局部代码块。
+176	case "compactionSummary":	根据内部角色识别出一条已生成的压缩摘要。
+177	return {	为这个内部摘要构造对应的模型消息。
+178	role: "user",	用可被模型协议接收的 user 角色承载较早历史的摘要。
+179	content: [	模型正文为内容块列表，这里准备放一个文本块。
+180	{ type: "text" as const, text: COMPACTION_SUMMARY_PREFIX + m.summary + COMPACTION_SUMMARY_SUFFIX },	用固定的前后说明包住摘要内容；as const 让块的 type 精确为 text。
+181	],	右方括号与第 179 行配对，结束 content 的数组值。末尾逗号分隔列表中的项目。
+182	timestamp: m.timestamp,	沿用摘要消息自身的时间戳，转换过程不产生新的发生时间。
+183	};	右花括号与第 177 行配对，结束 messages.map 的回调 返回的对象（role 为 user）。末尾分号结束这条声明或语句。
+
+@ packages/coding-agent/src/core/prompt-templates.ts
+32	for (let i = 0; i < argsString.length; i++) {	从第一个字符开始向后扫描，检查到参数文字末尾为止。
+33	const char = argsString[i];	取出下标 i 的当前字符，供状态机检查引号和空格。
+35	if (inQuote) {	如果 inQuote 保存着开引号，当前字符就按引号内部的规则解释。
+36	if (char === inQuote) {	检查当前字符是否恰好等于先前打开的那种引号。
+37	inQuote = null;	闭合引号后将 inQuote 置为 null，后续空格恢复分隔参数的作用。
+38	} else {	在引号内遇到的字符不是对应闭引号，转入保留文字的分支。
+39	current += char;	将这个字符照原样追加，包括在引号内部的空格。
+40	}	右花括号与第 38 行配对，结束 else 分支（上面的判断“当前字符与打开这一段引用时使用的引号相同”未满足）。
+41	} else if (char === '"' || char === "'") {	在引号外遇到单引号或双引号，即可开始一段引用文字。
+42	inQuote = char;	记下实际使用的引号字符，下次必须匹配相同字符才能闭合。
+43	hasToken = true;	即使引号包住空串，这次参数也已经开始，不能当作毫无输入。
+44	} else if (/\s/.test(char)) {	在引号外以正则检查空白，命中后将它视作参数分隔符。
+45	if (hasToken) {	若此前确实已有参数才需要收尾，接连出现的空格不会制造空参数。
+46	args.push(current);	将攒好的当前参数放入数组；显式写成空引号的参数也会被保留。
+47	current = "";	清空字符缓存，准备积累下一个参数。
+48	hasToken = false;	把“已开始参数”的标志复位，后续空白因此会被略过。
+49	}	右花括号与第 45 行配对，结束 if 分支（当前解析状态里已经积累了一个待提交的词元）。
+50	} else {	剩下的是引号外的普通字符，走文字累积路径。
+51	current += char;	将普通字符追加到 current，连续普通字符组成同一个参数。
+52	hasToken = true;	标记 current 代表一个已经开始的参数，稍后遇到空白时应保存它。
+53	}	右花括号与第 50 行配对，结束 else 分支（上面的判断“当前解析到的字符属于空白字符”未满足）。
+88	if (sliceStart) {	如果正则匹配到切片起点，当前占位符使用参数数组的切片规则。
+89	let start = parseInt(sliceStart, 10) - 1; // Convert to 0-indexed (user provides 1-indexed)	按十进制解析起点文字，再减一，将用户的第 N 个参数换成 JS 下标。
+90	// Treat 0 as 1 (bash convention: args start at 1)	注释说明特殊输入 0 遵循这里的约定，应该与第一个参数等效。
+91	if (start < 0) start = 0;	起点减一后小于零时纠正到 0，防止 slice 从数组末尾负向索引。
+93	if (sliceLength) {	检查切片占位符是否还指定了要取的项数。
+94	const length = parseInt(sliceLength, 10);	将长度部分从十进制字符串转成数字。
+95	return args.slice(start, start + length).join(" ");	从 start 取到 start + length 之前，再用空格拼成模板替换文字。
+96	}	右花括号与第 93 行配对，结束 if 分支（为片段指定了 sliceLength）。
+97	return args.slice(start).join(" ");	若切片没有指定长度，就从起点一直取到数组末尾再连接。
+98	}	右花括号与第 88 行配对，结束 if 分支（为片段指定了 sliceStart）。
+100	if (simple === "ARGUMENTS" || simple === "@") {	两种简单标记 ARGUMENTS 和 @ 都表示展开所有参数。
+101	return allArgs;	返回预先以空格连好的整组参数文字，替换这一个标记。
+102	}	右花括号与第 100 行配对，结束 if 分支（模板占位名为 ARGUMENTS 或 @，代表整组实参）。
+104	const index = parseInt(simple, 10) - 1;	普通数字标记按一开始的参数位置编号，减一得到数组下标。
+105	return args[index] ?? "";	这个下标有参数就用其值，缺失时由 ?? 提供空字符串。
+106	},	右花括号与第 81 行配对，结束 content.replace 的回调体。末尾逗号分隔列表中的项目。
+309	export function expandPromptTemplate(text: string, templates: PromptTemplate[]): string {	根据模板名单尝试展开一段输入，返回能继续交给 Agent 处理的字符串。
+310	if (!text.startsWith("/")) return text;	没有斜杠前缀的普通输入直接返回。
+312	const match = text.match(/^\/([^\s]+)(?:\s+([\s\S]*))?$/);	正则把斜杠后的非空白命令名提到第一个捕获组，余下可跨行的参数文字放在第二组。
+313	if (!match) return text;	连命令名都匹配不到就保留原始输入。
+315	const templateName = match[1];	从正则捕获组 1 读取命令名，斜杠本身不在名字里。
+316	const argsString = match[2] ?? "";	捕获组 2 保存原始参数文字，用户没写参数时使用空串。
+318	const template = templates.find((t) => t.name === templateName);	在已加载的模板中寻找第一个名称完全匹配的条目。
+319	if (template) {	仅在模板名单中查到同名模板后才做参数展开。
+320	const args = parseCommandArgs(argsString);	把未经切分的尾部文字交给解析器，得到能保留引号语义的参数数组。
+321	return substituteArgs(template.content, args);	将数组代入模板正文并返回生成的提示文本。
+322	}	右花括号与第 319 行配对，结束 if 分支（找到了要使用的提示模板）。
+
+@ packages/coding-agent/src/core/resource-loader.ts
+212	function loadContextFileFromDir(dir: string): { path: string; content: string } | null {	只在指定目录查找一份上下文文件，返回路径和文本；找不到则为 null。
+213	const candidates = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];	候选名按优先级排好，AGENTS.override.md 优先于 AGENTS.md 和兼容的 CLAUDE.md。
+214	for (const filename of candidates) {	按候选名单的次序查看文件名，先成功读到的优先。
+215	const filePath = join(dir, filename);	用 join 拼出候选文件在这一目录下的具体路径。
+216	if (existsSync(filePath)) {	先判断路径是否存在，确认存在才进一步取文件信息。
+217	try {	把获取文件属性和读取正文放进异常处理范围，文件可能已变动。
+218	if (!statSync(filePath).isFile()) {	检查路径指向的是否不是普通文件，比如同名目录。
+219	continue;	跳过该项并继续查下一个候选说明文件。
+220	}	右花括号与第 218 行配对，结束 if 分支（目标路径经 stat 检查并非普通文件）。
+221	return {	成功找到普通文件就直接返回，后面的同目录候选不会再次合并。
+222	path: filePath,	结果的 path 记录实际命中的候选路径，供提示或诊断标注来源。
+223	content: stripBom(readFileSync(filePath, "utf-8")),	以 UTF-8 读文件并剥去可能存在的 BOM，所得文字作为 content。
+224	};	右花括号与第 221 行配对，结束 loadContextFileFromDir 返回的对象（含 path、content）。末尾分号结束这条声明或语句。
+225	} catch (error) {	文件读取或属性检查抛错时，把异常接到 error。
+226	console.error(chalk.yellow(`Warning: Could not read ${filePath}: ${error}`));	在 stderr 写出带路径与错误内容的警告，随后还可继续查其他候选。
+227	}	右花括号与第 225 行配对，结束 catch 异常处理块（异常变量 error）。
+228	}	右花括号与第 216 行配对，结束 if 分支（待检查的文件路径在文件系统中存在）。
+229	}	右花括号与第 214 行配对，结束从 candidates 逐项取出 filename 的循环体。
+230	return null;	所有候选都未成功读取，返回 null 表示本目录没有可用说明。
+231	}	右花括号与第 212 行配对，结束 loadContextFileFromDir 的函数体。
+260	export function loadProjectContextFiles(options: {	定义收集项目上下文文件的函数，参数是一个有命名字段的对象。
+261	cwd: string;	cwd 指定从哪个工作目录开始向上查项目说明。
+262	agentDir: string;	agentDir 指定查找用户级全局说明的 Agent 配置目录。
+263	}): Array<{ path: string; content: string }> {	返回数组，每项同时带来源路径和已读出的文件正文。
+264	const resolvedCwd = resolvePath(options.cwd);	将工作目录解析成统一的路径，作为随后向上遍历的起点。
+265	const resolvedAgentDir = resolvePath(options.agentDir);	单独解析 Agent 配置目录，给全局说明的查找函数使用。
+267	const contextFiles: Array<{ path: string; content: string }> = [];	contextFiles 按最终注入次序收集文件。
+268	const seenPaths = new Set<string>();	seenPaths 是查重用的路径集合，防止重复插入同一项。
+270	const globalContext = loadContextFileFromDir(resolvedAgentDir);	先尝试在已解析的 Agent 配置目录读取一份全局说明。
+271	if (globalContext) {	只有查到有效的全局上下文对象才进入收录分支。
+272	contextFiles.push(globalContext);	将全局说明放到最终清单开头，先于逐层查到的项目说明。
+273	seenPaths.add(globalContext.path);	将已收录全局文件的路径记入集合，以防稍后再次遇到同一路径。
+274	}	右花括号与第 271 行配对，结束 if 分支（找到了要纳入的全局上下文）。
+276	const ancestorContextFiles: Array<{ path: string; content: string }> = [];	另建列表保存从工作目录向上查到的文件，稍后再合到全局说明之后。
+278	const shadowedContextFile = findShadowedContextFile(resolvedCwd);	找出在当前 worktree 布局中应被本地说明替代的路径。
+279	let currentDir = resolvedCwd;	从实际工作目录开始向父目录逐级检查。
+281	while (true) {	向上遍历没有预设层数，靠稍后的根目录判断退出。
+282	const contextFile = loadContextFileFromDir(currentDir);	在当前目录尝试读一份说明，找不到时结果为 null。
+283	// Compare the directory's real path, not the file's: a worktree AGENTS.md that	判断 worktree 覆盖关系时要解析目录本身的真实位置，文件名保留原样。
+284	// symlinks to the main repo's file resolves to the shadowed path itself.	若直接跟随文件软链接，worktree 的说明可能解析到主仓库里被遮盖的文件，造成误判。
+285	const isShadowed =	开始组合三个条件，结果保存为当前文件是否被遮盖的布尔值。
+286	shadowedContextFile !== undefined &&	必须先有一个已知的被遮盖文件路径，后面的比较才有意义。
+287	contextFile !== null &&	当前目录也必须查到说明文件，才能访问它的 basename。
+288	pathsEqual(join(canonicalizePath(currentDir), basename(contextFile.path)), shadowedContextFile);	用规范化的目录拼上当前文件名，与待遮盖路径比较，得出最终判断。
+289	if (contextFile && !isShadowed && !seenPaths.has(contextFile.path)) {	仅收录确实存在、未被遮盖且尚未登记过路径的文件。
+290	ancestorContextFiles.unshift(contextFile);	将文件放到列表开头，这样稍后搜到的上级目录会排列在子目录之前。
+291	seenPaths.add(contextFile.path);	把刚收录的路径加入集合，避免相同路径产生重复说明。
+292	}	右花括号与第 289 行配对，结束 if 分支（已发现上下文文件，它未被遮蔽，而且路径还没被加入记录）。
+294	const parentDir = dirname(currentDir);	从当前路径计算它的父目录，作为下一轮候选。
+295	if (parentDir === currentDir) break;	根目录的父目录还是自己，这时退出循环。
+296	currentDir = parentDir;	否则把遍历位置上移一层，继续加载祖先目录的文件。
+297	}	右花括号与第 281 行配对，结束以 true 为继续条件的 while 循环体。
+299	contextFiles.push(...ancestorContextFiles);	将祖先目录列表展开后接在全局说明之后，顺序由远及近。
+301	return contextFiles;	返回完整文件数组，交给后续提示组装器。
+302	}	右花括号与第 263 行配对，结束 loadProjectContextFiles 的函数体。
+
+@ packages/coding-agent/src/core/sdk.ts
+191	export async function createAgentSession(options: CreateAgentSessionOptions = {}): Promise<CreateAgentSessionResult> {	创建可用的 Agent 会话，参数对象可省略；await 后得到会话以及初始化的附加信息。
+192	const cwd = resolvePath(options.cwd ?? options.sessionManager?.getCwd() ?? process.cwd());	依次从显式选项、已有会话管理器或当前进程选工作目录，然后规范化路径。
+193	const agentDir = options.agentDir ? resolvePath(options.agentDir) : getDefaultAgentDir();	调用方指定了 Agent 目录就解析它，否则使用 Pi 的默认配置目录。
+194	let resourceLoader = options.resourceLoader;	暂存可选的资源加载器；若调用方没传，稍后会创建一个。
+196	const authPath = options.agentDir ? join(agentDir, "auth.json") : undefined;	若显式提供 Agent 目录，就用该目录下的 auth.json 作为凭据文件；否则交给运行时选择默认值。
+197	const modelsPath = options.agentDir ? join(agentDir, "models.json") : undefined;	同样按显式 Agent 目录定位 models.json，供模型注册表读取自定义配置。
+198	const modelRuntime = options.modelRuntime ?? (await ModelRuntime.create({ authPath, modelsPath }));	优先复用调用方提供的模型运行时，缺省时才按上述路径异步创建。
+200	const settingsManager = options.settingsManager ?? SettingsManager.create(cwd, agentDir);	先尝试复用设置管理器，否则按工作目录与 Agent 目录载入设置。
+201	const sessionManager = options.sessionManager ?? SessionManager.create(cwd, getDefaultSessionDir(cwd, agentDir));	会话管理器同样允许注入；缺省时按工作目录对应的会话目录创建。
+203	if (!resourceLoader) {	没传入已有资源加载器时，才走默认创建路径。
+204	resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager });	用已选好的工作目录、Agent 目录和设置管理器创建 DefaultResourceLoader。
+205	await resourceLoader.reload();	await 等资源扫描完成，后续初始化才能使用发现的扩展、说明和技能。
+206	time("resourceLoader.reload");	记录资源加载结束的计时点，便于分析启动耗时。
+207	}	右花括号与第 203 行配对，结束 if 分支（宿主没有传入资源加载器）。
+282	const defaultToolNames = options.noTools ? [] : (settingsManager.getDefaultTools() ?? DEFAULT_TOOL_NAMES);	若设置 noTools 则从空名单开始，否则选用户配置的默认工具或内置默认名单。
+283	// A `tools` list of only `+name`/`-name` entries changes the default selection instead of	在 tools 中仅使用加减名字，表示以默认清单为基础做增删。
+284	// replacing it, like the `defaultTools` setting.	这个约定沿用 defaultTools 设置的语义，保留未提及的默认工具。
+285	const toolModifiers = options.tools?.some(isToolModifier) ? options.tools : undefined;	用 some 检查 tools 中是否出现修饰项；出现时把整个列表交给修饰项处理逻辑。
+286	const selectedToolNames = toolModifiers ? applyToolModifiers(defaultToolNames, toolModifiers) : options.tools;	有修饰项就以默认名单为基础应用增删，否则使用明确传入的名单。
+287	const allowedToolNames = toolModifiers	allowedToolNames 将决定允许运行的工具范围；先按是否使用修饰项划分两种情况。
+288	? options.noTools === "all"	使用修饰项时，进一步检查 noTools 是否明确设为 all。
+289	? selectedToolNames	在 all 模式下，把应用修饰项后得到的选中名单作为允许名单。
+290	: undefined	没有 all 限制就让允许名单为 undefined，这里不会把启用名单硬当作限制。
+291	: (options.tools ?? (options.noTools === "all" ? [] : undefined));	普通工具列表直接作允许名单；没传列表且 noTools 为 all 时允许名单为空，否则不在这里指定范围。
+292	const excludedToolNames = options.excludeTools;	取得显式传入的 excludeTools，以便移除调用方不愿暴露的工具。
+293	const isExcludedTool = excludedToolNames ? createToolNameMatcher(excludedToolNames) : undefined;	配置了排除名单才创建名字匹配函数，未配置时保持 undefined。
+294	const initialActiveToolNames = (selectedToolNames ?? defaultToolNames).filter((name) => !isExcludedTool?.(name));	从选中名单或默认名单中过滤掉被排除的工具，得到一开始真正激活的名单。
+474	const extensionsResult = resourceLoader.getExtensions();	由资源加载器取得扩展加载结果，可以连同会话一起返回。
+476	return {	开始组装 SDK 创建会话后交回的结果对象。
+477	session,	将已初始化的 AgentSession 放在 session 字段，调用方可用它发起提示。
+478	extensionsResult,	扩展对象和加载中发现的问题由 extensionsResult 一起交给调用方。
+479	modelFallbackMessage,	若模型选取发生回退，调用方可从 modelFallbackMessage 获取说明文字。
+480	};	右花括号与第 476 行配对，结束 createAgentSession 返回的对象（含 session、extensionsResult、modelFallbackMessage）。末尾分号结束这条声明或语句。
+481	}	右花括号与第 191 行配对，结束 createAgentSession 的函数体。
+
+@ packages/coding-agent/src/core/session-manager.ts
+43	export interface SessionHeader {	SessionHeader 是会话文件第一条记录的结构说明，和树里的对话条目分别建模。
+44	type: "session";	type 的值固定为 session，读取时据此识别会话头。
+45	version?: number; // v1 sessions don't have this	版本是可选数字，因为早期 v1 文件没有这个字段。
+46	id: string;	会话头的 id 标识整个会话文件所代表的会话。
+47	timestamp: string;	timestamp 是会话创建时间，以字符串存储。
+48	cwd: string;	cwd 留下创建会话时使用的工作目录。
+49	parentSession?: string;	可选的 parentSession 记录分叉来源会话的路径，便于找到跨文件的来历。
+50	}	右花括号与第 43 行配对，结束 SessionHeader 接口的字段与方法声明。
+52	export interface NewSessionOptions {	新建会话时允许额外提供以下选项。
+53	id?: string;	可选的 id 允许调用方为要创建的会话传入一个标识。
+54	parentSession?: string;	可选的 parentSession 用于指定新会话来源的父会话路径。
+55	}	右花括号与第 52 行配对，结束 NewSessionOptions 接口的字段与方法声明。
+57	export interface SessionEntryBase {	将树中各种条目共有的字段集中在这个基础接口。
+58	type: string;	条目类型使用字符串表示，具体子类型会限定为相应字面值。
+59	id: string;	这个 ID 标识树中的一条记录，而上面的 SessionHeader.id 标识整段会话。
+60	parentId: string | null;	父条目 ID 把条目连成树；根部没有父节点时用 null。
+61	timestamp: string;	每个条目都单独记录它被创建时的时间字符串。
+62	}	右花括号与第 57 行配对，结束 SessionEntryBase 接口的字段与方法声明。
+64	export interface SessionMessageEntry extends SessionEntryBase {	消息条目接口继承上述共有字段，只需补充消息专属字段。
+65	type: "message";	这个条目的 type 只能是字面量 message，恢复时据此识别消息记录。
+66	message: AgentMessage;	message 属性保存完整 Agent 消息，包括角色与正文。
+67	}	右花括号与第 64 行配对，结束 SessionMessageEntry 接口的字段与方法声明。
+390	function buildSessionPath(	定义沿父指针还原一个会话分支的内部函数。
+391	entries: SessionEntry[],	提供可能涉及多个分支的全部条目。
+392	leafId?: string | null,	可选的 leafId 指定要沿哪片叶子回溯；显式 null 代表空分支。
+393	byId?: Map<string, SessionEntry>,	可选的 byId 接收已经建好的 ID 到条目的映射，避免重复扫描。
+394	): SessionEntry[] {	结果是一个 SessionEntry 数组，包含所选分支的有序路径。
+395	const index = buildEntryIndex(entries, byId);	取得可按 ID 查条目的索引；必要时根据 entries 建立。
+396	let leaf: SessionEntry | undefined;	leaf 先留空，找到终点后再赋值。
+397	if (leafId === null) {	显式传 null 表达无叶子的空分支，区别于让函数挑默认叶子的 undefined。
+398	return [];	无叶子就直接返回空列表，不回退到文件中的最后一条记录。
+399	}	右花括号与第 397 行配对，结束 if 分支（叶节点 ID 被明确设为 null）。
+400	if (leafId) {	提供了非空的叶子 ID 时先尝试指定目标。
+401	leaf = index.get(leafId);	按该 ID 查询索引，找不到时 leaf 仍可为 undefined。
+402	}	右花括号与第 400 行配对，结束 if 分支（已取得当前会话叶节点的 ID）。
+403	leaf ??= entries[entries.length - 1];	??= 表示只有尚未找到叶子时，才用条目列表的最后一项兜底。
+404	if (!leaf) {	若经过索引查询和默认回退后仍无叶子，说明当前没有可走的路径。
+405	return [];	返回空数组，避免把不存在的节点推入路径。
+406	}	右花括号与第 404 行配对，结束 if 分支（无法找到当前选中的会话叶节点）。
+408	const path: SessionEntry[] = [];	创建空路径列表，开始时还没收集任何祖先。
+409	let current: SessionEntry | undefined = leaf;	让游标指向刚定位的叶子；走到没有父条目时它可以变为 undefined。
+410	while (current) {	只要游标仍指向条目，就还能向上追溯。
+411	path.push(current);	将当前条目加入路径，现在收集的顺序是从新到旧。
+412	current = current.parentId ? index.get(current.parentId) : undefined;	有 parentId 时用索引找到父条目，否则把游标设为空结束追溯。
+413	}	右花括号与第 410 行配对，结束以 current 为继续条件的 while 循环体。
+414	path.reverse();	原地颠倒路径数组，使根节点在前、叶子在后。
+415	return path;	将已经调成时间顺序的一条分支交回调用者。
+416	}	右花括号与第 394 行配对，结束 buildSessionPath 的函数体。
+494	const compactionIdx = path.findIndex((entry) => entry.id === compaction.id);	在这条路径上找选定压缩记录的位置，未找到时 findIndex 返回 -1。
+495	if (compactionIdx < 0) {	下标小于零表示所选压缩记录不在当前路径上。
+496	return path;	这种情况按原路径返回，不把其他分支的摘要混进来。
+497	}	右花括号与第 495 行配对，结束 if 分支（历史中没有查到压缩条目的有效下标）。
+499	const contextEntries: SessionEntry[] = [compaction];	压缩后的上下文先以该压缩条目打头，其中保存着摘要。
+500	let foundFirstKept = false;	初始还没扫到上一轮明确要保留的第一条记录。
+501	for (let i = 0; i < compactionIdx; i++) {	从分支起点扫描到压缩动作前一条，压缩动作自身不进入这段循环。
+502	const entry = path[i];	按当前下标取得这个历史条目，准备用它的 ID 与角色作判断。
+503	if (entry.id === compaction.firstKeptEntryId) {	当条目 ID 命中压缩记录保存的 firstKeptEntryId，就找到了原文保留边界。
+504	foundFirstKept = true;	记下已经跨过保留边界，此标志在随后遍历中一直有效。
+505	}	右花括号与第 503 行配对，结束 if 分支（当前会话条目正好是压缩记录标出的第一条保留项）。
+506	if (foundFirstKept && !(entry.type === "message" && entry.message.role === "system")) {	仅收录保留边界以后的条目，还要排除旧区间里的普通 system 消息。
+507	contextEntries.push(entry);	将通过保留条件的条目接到以摘要开头的上下文列表。
+508	}	右花括号与第 506 行配对，结束 if 分支（已找到保留区起点，而且该条目不是系统角色的普通消息）。
+509	}	右花括号与第 501 行配对，结束以 i < compactionIdx 为继续条件的 for 循环体。
+510	contextEntries.push(...path.slice(compactionIdx + 1));	把压缩之后才追加的记录全部接到结果末尾；slice 不修改原路径。
+511	return contextEntries;	返回整理好的“摘要、保留尾部、后续追加”序列。
+544	export function buildSessionProjection(	导出会话投影函数，负责把原始树条目变成本次运行可用的历史。
+545	entries: SessionEntry[],	entries 是全部会话条目，可能含有多个分支及多次压缩。
+546	leafId?: string | null,	leafId 指定这次要恢复哪片叶子的历史，也允许选择空分支。
+547	byId?: Map<string, SessionEntry>,	如调用方已维护 ID 映射，可通过 byId 复用它。
+548	): SessionProjection {	返回 SessionProjection，保留原始条目和投影消息间的关系。
+549	const path = buildSessionPath(entries, leafId, byId);	先选出当前叶子所属的完整祖先路径。
+550	const { thinkingLevel, model } = getSessionContextSettings(path);	从这条路径解析适用的思考级别与模型设置，用解构分别接住。
+551	const contextEntries = buildContextEntries(entries, leafId, byId);	再把最近压缩产生的保留规则应用到路径，取得本次上下文条目。
+552	const edits = new Map<string, ContextEditEntry>();	创建按目标条目 ID 检索上下文修改的映射。
+553	for (const entry of contextEntries) {	在应用压缩边界后的上下文里顺序寻找编辑记录。
+554	if (entry.type === "context_edit") edits.set(entry.targetId, entry);	只收录 context_edit，按它要改的目标 ID 建索引；后来的值覆盖早先的。
+555	}	右花括号与第 553 行配对，结束从 contextEntries 逐项取出 entry 的循环体。
+556	const projectedEntries = contextEntries.map(	用 map 将每条上下文记录转换为对应的投影条目。
+557	(sourceEntry, index): ProjectedSessionEntry => ({	映射回调接收原始记录和下标，箭头后的小括号使对象字面量直接作为返回值。
+558	sourceEntry,	sourceEntry 是字段简写，将原记录保在投影上供查 ID 和来源。
+559	// buildContextEntries() may retain an older compaction entry because its	最新保留区间也可能囊括更早的压缩记录，读取时需区分。
+560	// raw ID lies inside the newest retained range. Only the newest compaction	原始 ID 落在保留区使旧条目仍可出现，但摘要只应采用最新一次压缩。
+561	// at index zero contributes a checkpoint and summary.	最新压缩排在投影下标 0，该条负责提供系统检查点和摘要。
+562	messages:	下面计算每个原始条目要贡献的 messages 数组。
+563	sourceEntry.type === "compaction" && index > 0	检查这是不是下标大于零的旧压缩条目；命中时该条目贡献空消息列表。
+564	? []	问号选择条件成立的分支：这条记录是靠后的 compaction 时返回空数组，使 flatMap 不把它加入这次投影。
+565	: projectContextEntry(sourceEntry, edits.get(sourceEntry.id)),	对其余条目，以源 ID 查找最近的上下文编辑，然后转换为实际要用的消息。
+566	}),	右花括号与第 557 行配对，结束用括号包裹的对象值（含 sourceEntry、messages）。右圆括号与第 557 行配对，结束包住对象字面量的表达式（含 sourceEntry、messages）。末尾逗号分隔列表中的项目。
+567	);	右圆括号与第 556 行配对，结束 contextEntries.map 的调用参数。末尾分号结束这条声明或语句。
+568	return {	准备返回整理后的会话投影对象。
+569	entries: projectedEntries,	entries 提供逐条对应关系，便于以后从模型消息追查会话条目。
+570	messages: projectedEntries.flatMap((entry) => entry.messages),	flatMap 将每个投影条目的消息列表顺序铺平，得到要给运行时使用的一条消息序列。
+571	thinkingLevel,	thinkingLevel 保存这个分支当前生效的思考级别。
+572	model,	model 保存这个分支当前选用的模型设置。
+573	};	右花括号与第 568 行配对，结束 buildSessionProjection 返回的对象（含 entries、messages、thinkingLevel）。末尾分号结束这条声明或语句。
+574	}	右花括号与第 548 行配对，结束 buildSessionProjection 的函数体。
+617	function parseSessionEntryLine(line: string): FileEntry | null {	尝试把 JSONL 中的一行解析成会话文件条目，无法解析时返回 null。
+618	if (!line.trim()) return null;	空白行直接跳过，trim 能识别只有空格的行。
+619	try {	尝试解析独立的一行；语法不完整时由下面的 catch 接手。
+620	return JSON.parse(line) as FileEntry;	JSON.parse 将文本解析成值；as FileEntry 仅调整 TS 的类型看法，不做字段校验。
+621	} catch {	捕获这一行的解析异常，继续读取其他有效行。
+622	// Skip malformed lines	注释说明损坏的单行会被跳过，适用于进程中断造成的不完整尾行等情况。
+623	return null;	以 null 向上层表示该行没有可收录的条目。
+624	}	右花括号与第 621 行配对，结束 catch 异常处理块。
+625	}	右花括号与第 617 行配对，结束 parseSessionEntryLine 的函数体。
+627	/** Exported for testing */	这个读取函数特意导出，测试可以直接传入会话文件。
+628	export function loadEntriesFromFile(filePath: string): FileEntry[] {	定义从 filePath 读取 JSONL 的入口，返回成功解析的文件条目数组。
+629	const resolvedFilePath = normalizePath(filePath);	对传入的文件路径做规范化，之后均使用这个路径读写。
+630	if (!existsSync(resolvedFilePath)) return [];	文件不存在就返回空数组，不尝试打开文件描述符。
+632	const entries: FileEntry[] = [];	建立结果数组，用来收集已经解析成功的完整记录。
+633	let pending = "";	pending 先为空字符串，用来跨多次分块读取拼接还没结束的行。
+634	const fd = openSync(resolvedFilePath, "r");	以只读模式打开会话文件，得到后续分块读取需要的文件描述符。
+635	try {	用 try 包住读文件循环，确保抛错时仍会在 finally 关闭描述符。
+636	const decoder = new StringDecoder("utf8");	创建 UTF-8 流式解码器，字符的字节跨越读取边界时也可以正确衔接。
+637	const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);	分配固定容量的可复用 Buffer；实际解码时只会取本轮已写入的部分。
+639	while (true) {	不预先假定文件有多少块，循环直到 readSync 报告已经读完。
+640	const bytesRead = readSync(fd, buffer, 0, buffer.length, null);	从当前文件位置读满一块或读到结尾，把实际字节数记为 bytesRead。
+641	if (bytesRead === 0) break;	若这次连一个字节也没有读到，就已经到 EOF，退出读取循环。
+643	pending += decoder.write(buffer.subarray(0, bytesRead));	只解码本次读到的字节，再把文字接到前一次的半行后面。
+644	let lineStart = 0;	把当前一行的起点初始化为 pending 的第一个字符。
+645	let newlineIndex = pending.indexOf("\n", lineStart);	从这一起点查询换行所在下标，找不到时得到 -1。
+646	while (newlineIndex !== -1) {	只要仍有换行，pending 就至少含有一条已经完整到达的行。
+647	const entry = parseSessionEntryLine(pending.slice(lineStart, newlineIndex));	取换行前的那段字符串交给单行解析器，换行本身不属于 JSON。
+648	if (entry) entries.push(entry);	单行解析成功才追加到 entries，空行与损坏行会在这里被略过。
+649	lineStart = newlineIndex + 1;	下一行的起点设在刚处理的换行符之后。
+652	pending = pending.slice(lineStart);	完整行都取走后只保留最后的残段，和下一批字节拼接。
+653	}	右花括号与第 639 行配对，结束以 true 为继续条件的 while 循环体。
+655	pending += decoder.end();	结束解码，将解码器内部可能剩下的尾部文字并入 pending。
+656	const finalEntry = parseSessionEntryLine(pending);	对解码后剩余的最后一段单独尝试解析，以兼容缺少末尾换行的文件。
+657	if (finalEntry) entries.push(finalEntry);	尾段构成有效记录时也追加一次，避免丢掉最后一条完整 JSON。
+658	} finally {	无论读到文件尾还是中途失败，都会进入这个清理分支。
+659	closeSync(fd);	关闭刚才打开的文件描述符，释放系统文件资源。
+660	}	右花括号与第 658 行配对，结束 finally 清理代码块。
+662	// Validate session header before repairing the file.	修复文件结尾之前，要先确认它确实以合法的会话头开头。
+663	if (entries.length === 0) return entries;	如果没有读到任何有效条目，直接交还空数组，不改文件。
+664	const header = entries[0];	把第一个解析成功的条目暂存为待验证的会话头。
+665	if (header.type !== "session" || typeof (header as { id?: unknown }).id !== "string") {	头部缺少 session 类型或字符串 ID 都视为无效；as 只为检查字段提供类型视图。
+666	return [];	无效头部使整个文件不能作为会话恢复，因此返回空列表。
+667	}	右花括号与第 665 行配对，结束 if 分支（首条记录类型不是 session，或其 id 不是字符串）。
+669	if (pending) appendFileSync(resolvedFilePath, "\n");	末尾留有未以换行结束的内容时追加一个换行，方便下次另起一行写入。
+670	return entries;	返回本次成功解析出的全部条目。
+671	}	右花括号与第 628 行配对，结束 loadEntriesFromFile 的函数体。
+673	/**	从这里开始文档注释，说明 parseSessionHeaderCandidate 的会话文件头识别规则。
+674	* Inspect a physical line while searching for the first parsed session entry.	下一段将检查单个物理行是否可以当作会话头，供扫描文件头时使用。
+1104	private _buildIndex(): void {	重建会话树的查找索引，不向文件中写入新条目。
+1105	this.byId.clear();	清空以条目 ID 为键的旧映射，随后按当前文件重建。
+1106	this.labelsById.clear();	清空 ID 对应的标签文字索引，避免沿用前一个状态的标签。
+1107	this.labelTimestampsById.clear();	单独清空标签时间索引，使标签日期也重新按文件记录计算。
+1108	this.leafId = null;	先将当前叶子置为 null，稍后按文件条目重新确定。
+1109	for (const entry of this.fileEntries) {	按持久化顺序遍历内存中已经载入的所有文件记录。
+1110	if (entry.type === "session") continue;	会话头不是树中的条目，遇到 type 为 session 时跳过。
+1111	this.byId.set(entry.id, entry);	将条目以自身 ID 登记为可查询节点。
+1112	this.leafId = entry.id;	扫描过程中不断向最新的记录移动叶子指针。
+1113	if (entry.type === "label") {	当本条记录是标签更新时，进入专门的标签索引维护逻辑。
+1114	if (entry.label) {	再检查记录是否含有标签文字，区分设置标签与撤销标签。
+1161	/**	从这里开始文档注释，说明 _hasConversation 判断会话是否有对话内容的规则。
+1162	* A new session file is created only once the session contains a user or assistant message.	只有出现用户或助手消息后，新会话才会创建磁盘文件。
+1163	* Setup entries alone (model, thinking level, system prompt) stay in memory so opening and	只有模型配置、思考等级、系统提示等初始化条目时，先暂存在内存。
+1164	* closing pi without chatting leaves no file behind. Starting at the user message (not the	用户打开后直接退出不会留下空会话，开始落盘的界线是收到用户输入。
+1165	* first assistant reply) keeps the prompt on disk if the first turn never completes (#10000).	这样即使第一次模型回复始终没有完成，最初的提问也能从磁盘恢复。
+1166	*/	到这里结束对 _hasConversation 的文档注释，下一行开始相应声明。
+1167	private _hasConversation(): boolean {	私有方法 _hasConversation 返回布尔值，供持久化流程判断会话是否已经开始。
+1168	return this.fileEntries.some(	用 some 扫描文件条目，只需有一个符合条件即可返回 true。
+1169	(e) => e.type === "message" && (e.message.role === "user" || e.message.role === "assistant"),	合格的条目必须是 message，且其中消息的角色为 user 或 assistant。
+1170	);	右圆括号与第 1168 行配对，结束 this.fileEntries.some 的调用参数。末尾分号结束这条声明或语句。
+1171	}	右花括号与第 1167 行配对，结束 _hasConversation 的函数体。
+1173	_persist(entry: SessionEntry): void {	_persist 负责让一条新记录反映到文件中，其写法取决于是否首次写盘。
+1174	if (!this.persist || !this.sessionFile) return;	未开启持久化或没有文件路径时直接结束，纯内存会话同样可以正常工作。
+1176	if (!this.flushed) {	尚未完成首次整批写出时，进入创建会话文件的路径。
+1177	if (!this._hasConversation()) return;	即使尚未写出，当前若只有初始化信息也要先返回，推迟建文件。
+1178	const fd = openSync(this.sessionFile, "wx");	wx 模式独占创建文件，目标已存在会抛错，避免静默覆盖。
+1179	try {	让首次整批写入处在 try 保护里，异常退出同样能释放文件句柄。
+1180	for (const e of this.fileEntries) {	遍历包括初始化条目在内的全部内存记录，准备首次完整落盘。
+1181	writeFileSync(fd, `${JSON.stringify(e)}\n`);	把这一条序列化为单行 JSON 并在尾部加换行，写入已打开的描述符。
+1182	}	右花括号与第 1180 行配对，结束从 this.fileEntries 逐项取出 e 的循环体。
+1183	} finally {	首次写入完成或失败后，都会进入资源清理部分。
+1184	closeSync(fd);	关闭独占创建会话文件时取得的描述符。
+1185	}	右花括号与第 1183 行配对，结束 finally 清理代码块。
+1186	this.flushed = true;	只有首次整批写出成功后才标记 flushed 为 true。
+1187	} else {	初始记录已经落盘时，改走单条追加路径。
+1188	appendFileSync(this.sessionFile, `${JSON.stringify(entry)}\n`);	此后每次只把当前条目的 JSON 和换行追加到同一文件末尾。
+1189	}	右花括号与第 1187 行配对，结束 else 分支（上面的判断“会话缓存尚未刷写到文件”未满足）。
+1190	}	右花括号与第 1173 行配对，结束 _persist 的函数体。
+1192	private _appendEntry(entry: SessionEntry): void {	内部追加入口同时维护内存数组、ID 索引、当前叶子和磁盘。
+1193	const previousLeafId = this.leafId;	保存旧叶子 ID，写盘失败时需要还原分支末端。
+1194	this.fileEntries.push(entry);	将新记录追加到内存中的有序条目列表。
+1195	this.byId.set(entry.id, entry);	在 ID 索引中登记新记录，以便其他代码马上能按 ID 找它。
+1196	this.leafId = entry.id;	将叶子改为新条目的 ID，下一条记录默认接在它下面。
+1197	try {	持久化放在 try 中，以便写入失败时回滚刚发生的三处内存变化。
+1198	this._persist(entry);	调用统一持久化方法，将当前条目反映到会话文件或执行相应的延迟写入逻辑。
+1199	} catch (error) {	若持久化抛出异常，保留 error 并进入内存回滚路径。
+1200	// Keep memory in line with the file: an entry that was not written must not become the	注释解释回滚的原因：没写成功的条目不能继续在内存里充当父节点。
+1201	// parent of later entries, or the file would hold entries pointing to a missing parent.	否则后续子条目写进磁盘时，其 parentId 会指向文件中不存在的记录。
+1202	this.fileEntries.pop();	撤销列表末尾刚加入的记录，恢复原有的有序条目序列。
+1203	this.byId.delete(entry.id);	从按 ID 查找的映射中删除本次未成功持久化的条目。
+1204	this.leafId = previousLeafId;	叶子也退回原位置，确保下次追加接到一个真实存在的父节点。
+1205	throw error;	回滚完成后仍向上抛出原错误，让调用方知道这次追加失败。
+1206	}	右花括号与第 1199 行配对，结束 catch 异常处理块（异常变量 error）。
+1207	}	右花括号与第 1192 行配对，结束 _appendEntry 的函数体。
+1215	appendMessage(message: Message | CustomMessage | BashExecutionMessage): string {	将标准消息或列出的扩展消息追加到会话，返回新条目的 ID。
+1216	const entry: SessionMessageEntry = {	创建一条受 SessionMessageEntry 类型约束的会话记录对象。
+1217	type: "message",	记录的类型标为 message，和会话头或压缩记录区分。
+1218	id: generateId(this.byId),	参照现有索引生成新条目 ID，用来唯一标识这条会话记录。
+1219	parentId: this.leafId,	以当前叶子的 ID 当作父指针，确定新记录位于哪条分支。
+1220	timestamp: new Date().toISOString(),	以 ISO 格式字符串记录这次追加的时间。
+1221	message,	字段简写 message 等于 message: message，把调用方给的消息放进条目。
+1222	};	右花括号与第 1216 行配对，结束赋给 entry 的对象（type 为 message）。末尾分号结束这条声明或语句。
+1223	this._appendEntry(entry);	通过统一追加函数更新会话树、查找表以及持久化状态。
+1224	return entry.id;	成功追加后交回新 ID，调用者可用它再定位当前记录。
+1225	}	右花括号与第 1215 行配对，结束 appendMessage 的函数体。
+1590	branch(branchFromId: string): void {	branch 接收已有条目 ID，用它改变未来追加记录的位置。
+1591	if (!this.byId.has(branchFromId)) {	检查准备成为新分支叶子的目标 ID 是否已登记。
+1592	throw new Error(`Entry ${branchFromId} not found`);	不能在缺失条目处分支，因此抛出含目标 ID 的错误。
+1593	}	右花括号与第 1591 行配对，结束 if 分支（会话索引中没有作为分叉起点的条目 ID）。
+1594	this.leafId = branchFromId;	只将当前叶子切换到目标，原来其他分支上的条目仍留在会话内。
+1595	}	右花括号与第 1590 行配对，结束 branch 的函数体。
+1683	const fileTimestamp = timestamp.replace(/[:.]/g, "-");	将时间戳中的冒号和小数点替换成横线，使其适合作为文件名的一部分。
+1684	const newSessionFile = join(this.getSessionDir(), `${fileTimestamp}_${newSessionId}.jsonl`);	用会话目录、可用作文件名的时间戳和新 ID 组成新的 JSONL 路径。
+1686	const header: SessionHeader = {	准备新会话的头部对象，字段须符合 SessionHeader。
+1687	type: "session",	写入专门的 session 判别值，加载器据此识别文件头。
+1688	version: CURRENT_SESSION_VERSION,	标明新文件使用当前的会话存储格式版本。
+1689	id: newSessionId,	写入新生成的会话 ID，将它和来源会话区分开来。
+1690	timestamp,	保存创建这份新会话时取得的时间戳。
+1691	cwd: this.cwd,	沿用当前工作目录作为新会话的 cwd。
+1692	parentSession: this.persist ? previousSessionFile : undefined,	只有持久化时才把旧会话文件路径写为 parentSession，内存会话留空。
+1693	};	右花括号与第 1686 行配对，结束赋给 header 的对象（type 为 session）。末尾分号结束这条声明或语句。
+
+@ packages/coding-agent/src/core/settings-manager.ts
+84	/** Tools enabled at startup when `defaultTools` does not change them. */	说明下一行的名单只在启动时没有用 defaultTools 改写默认设置时生效。
+85	export const DEFAULT_TOOL_NAMES: readonly string[] = ["read", "bash", "edit", "write"];	依次列出 read、bash、edit、write；readonly string[] 表示 TS 调用方不应修改这个数组。
+87	/** Whether a tool selection entry is a `+name` or `-name` modifier. */	此辅助函数用于识别对默认工具名单做增减的指示符。
+88	export function isToolModifier(entry: unknown): boolean {	参数先用 unknown 接住任意输入，返回布尔值给选择工具的逻辑使用。
+89	return typeof entry === "string" && (entry.startsWith("+") || entry.startsWith("-"));	先要求输入是字符串，再检查开头是否为加号或减号；短路判断避免对非字符串调用 startsWith。
+90	}	右花括号与第 88 行配对，结束 isToolModifier 的函数体。
+
+@ packages/coding-agent/src/core/skills.ts
+210	const relPath = toPosixPath(relative(root, fullPath));	取得相对于扫描根目录的路径，统一为斜杠分隔，以匹配忽略规则。
+211	if (!isFile || ig.ignores(relPath)) {	如果候选入口不是普通文件，或者匹配忽略规则，就不能把它加载成技能。
+212	continue;	直接跳过该候选，继续当前目录的扫描循环。
+213	}	右花括号与第 211 行配对，结束 if 分支（该条目不是文件，或相对路径已被忽略规则排除）。
+215	const result = loadSkillFromFile(fullPath, source);	根据文件的真实路径和资源来源解析技能正文及其元数据。
+216	if (result.skill) {	查看加载结果中是否确实有通过解析和校验的技能对象。
+217	skills.push(result.skill);	把这个有效条目放进本次扫描的技能列表。
+218	}	右花括号与第 216 行配对，结束 if 分支（已发现可加入资源列表的技能）。
+219	diagnostics.push(...result.diagnostics);	收集这次加载留下的全部诊断，展开语法把它们逐条加入。
+220	return { skills, diagnostics };	当前目录一旦命中这一技能入口，就把技能和诊断一起返回。
+221	}	右花括号与第 194 行配对，结束从 entries 逐项取出 entry 的循环体。
+255	if (isDirectory) {	将目录与普通文件分开，目录需要进一步向下扫描。
+256	const subResult = loadSkillsFromDirInternal(fullPath, source, false, ig, root);	递归加载子目录；false 表示子目录中的普通 Markdown 文件不再享受根级入口待遇。
+257	skills.push(...subResult.skills);	将子目录成功发现的所有技能逐个接入父目录结果。
+258	diagnostics.push(...subResult.diagnostics);	将子目录产生的诊断也一起接入，以便上层能报告错误和警告。
+259	continue;	这个目录项已经递归处理完，跳开后续的普通文件处理。
+260	}	右花括号与第 255 行配对，结束 if 分支（当前扫描到的条目是目录）。
+262	if (!isFile || !includeRootFiles || !entry.name.endsWith(".md")) {	判断普通条目是否具备根级 Markdown 技能资格，缺任一条件都要跳过。
+263	continue;	不对该文件调用技能解析器，进入下一次目录遍历。
+264	}	右花括号与第 262 行配对，结束 if 分支（该条目不是文件、不应纳入根目录文件，或文件名不以 .md 结束）。
+266	const result = loadSkillFromFile(fullPath, source);	对满足条件的 Markdown 文件读取并解析，source 让结果保有来源信息。
+267	if (result.skill) {	检查解析结果是否有有效 Skill 对象。
+268	skills.push(result.skill);	将这一普通 Markdown 文件提供的技能加入当前扫描结果。
+358	export function formatSkillsForPrompt(skills: Skill[], fileReadTool: "read" | "bash" | "indirect" = "read"): string {	根据技能列表和可用的读文件途径生成提示文字；第二个参数只接受列出的三种值，默认 read。
+359	const visibleSkills = skills.filter((s) => !s.disableModelInvocation);	filter 保留未设置 disableModelInvocation 的条目，这些技能才出现在给模型的目录里。
+361	if (visibleSkills.length === 0) {	检查经过模型可见性筛选后是否还有技能。
+362	return "";	无可见技能时返回空字符串，让调用方省去整段目录。
+363	}	右花括号与第 361 行配对，结束 if 分支（当前没有可以在提示中列给模型的技能）。
+365	const lines = [	通过数组按行拼目录，后续的说明行和技能条目都会加入 lines。
+366	"\n\nThe following skills provide specialized instructions for specific tasks.",	目录开头告诉模型，这些技能分别提供特定任务所需的专门说明。
+367	fileReadTool === "read"	先检查本轮读技能正文的工具是否明确为 read。
+368	? "Use the read tool to load a skill's file when the task matches its description."	可以直接用 read 时，指示模型在任务与描述匹配时用它打开技能文件。
+369	: fileReadTool === "bash"	如果没选 read，接着检查可用途径是不是 bash。
+370	? "Use bash to load a skill's file when the task matches its description."	只有 bash 合适时，用对应提示引导模型经 shell 读取所选技能。
+371	: "Load a skill's file when the task matches its description.",	两个公开名字都不适用时，仍引导读取文件，但提示里不指定工具。
+372	"Resolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.",	在目录开头说明路径规则：相对引用以技能目录为基准，传给工具时用绝对路径。
+373	"",	空字符串是系统提示的一个数组元素。按换行拼接时，在路径指引和 <available_skills> 清单之间留出一行。
+374	"<available_skills>",	加入技能目录的开始标签，随后逐个填充技能条目。
+375	];	右方括号与第 365 行配对，结束 lines 的数组值。末尾分号结束这条声明或语句。
+377	for (const skill of visibleSkills) {	只从已经通过可见性筛选的列表中逐个取出技能。
+378	lines.push("  <skill>");	给这一个技能插入起始标签，后面几行归入同一条目录记录。
+379	lines.push(`    <name>${escapeXml(skill.name)}</name>`);	写入转义后的技能名称，避免元数据中的特殊字符破坏标签格式。
+380	lines.push(`    <description>${escapeXml(skill.description)}</description>`);	将转义后的用途描述交给模型，据此决定任务是否匹配。
+381	lines.push(`    <location>${escapeXml(skill.filePath)}</location>`);	输出技能文件的转义路径，供模型需要正文时定位。
+382	lines.push("  </skill>");	为这一个技能闭合标签，准备写下一项。
+383	}	右花括号与第 377 行配对，结束从 visibleSkills 逐项取出 skill 的循环体。
+385	lines.push("</available_skills>");	所有技能都写好以后闭合整个目录。
+387	return lines.join("\n");	用换行连接目录和说明，作为单个提示字符串返回。
+388	}	右花括号与第 358 行配对，结束 formatSkillsForPrompt 的函数体。
+437	const existing = skillMap.get(skill.name);	用技能名查询映射，看看是否已经有同名资源先被登记。
+438	if (existing) {	查到已有条目时走冲突分支，保持先收录的实现。
+439	collisionDiagnostics.push({	向冲突诊断列表追加结构化记录，以便之后集中提示。
+440	type: "collision",	将此诊断分类为 collision，客户端可以据类别显示重名问题。
+441	message: `name "${skill.name}" collision`,	消息插入实际技能名，让读者知道哪两个候选争用同一个键。
+442	path: skill.filePath,	顶层 path 指向此次查到但没被选中的候选文件。
+443	collision: {	下面的 collision 对象将结构化记录参与冲突的双方。
+444	resourceType: "skill",	resourceType 指明冲突的是 Skill，诊断也能与其他资源种类区分。
+445	name: skill.name,	name 保存两个来源试图注册的同一个技能名称。
+446	winnerPath: existing.filePath,	winnerPath 指向已登记的文件，运行时保留它提供的实现。
+447	loserPath: skill.filePath,	loserPath 指向当前落选的文件，便于核对为什么目录中没显示它。
+448	},	右花括号与第 443 行配对，结束 collision 字段的对象值（含 resourceType、name、winnerPath）。末尾逗号分隔列表中的项目。
+449	});	右花括号与第 439 行配对，结束传给 collisionDiagnostics.push 的对象（type 为 collision）。右圆括号与第 439 行配对，结束 collisionDiagnostics.push 的调用参数。
+450	} else {	名称未被其他文件占用时走正常登记分支。
+451	skillMap.set(skill.name, skill);	以技能名为键保存完整技能对象，后续可以快速按名匹配。
+452	realPathSet.add(realPath);	同时记住文件的真实路径，防止稍后通过其他路径重复收录。
+453	}	右花括号与第 450 行配对，结束 else 分支（上面的判断“查找得到了之前存在的 existing 记录”未满足）。
+
+@ packages/coding-agent/src/core/system-prompt.ts
+151	const promptSections: Record<string, string> = {};	新建一个字符串到字符串的字典，通过键把提示词分成可独立更新的小节。
+152	if (customPrompt) {	检查是否存在非空的自定义提示开头。
+153	promptSections.preamble = customPrompt;	用调用方的自定义文字填入 preamble，作为系统提示的开篇。
+154	} else {	未提供自定义开头时，改走 Pi 构造默认前缀的分支。
+155	promptSections.preamble =	开始给默认 preamble 赋值，字符串内容写在下一行。
+156	"You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.";	默认文字交代 Pi 中编码助手的身份，以及查看文件、运行命令、修改代码这几项职责。
+157	const visibleTools = declaredTools.filter((name) => !!toolSnippets[name]);	从已声明的工具里筛出有简短用途说明的名称，双叹号把说明是否存在转为布尔值。
+158	const tools =	为可见工具清单准备展示文字，下面的条件表达式确定其内容。
+159	visibleTools.length > 0 ? visibleTools.map((name) => `- ${name}: ${toolSnippets[name]}`).join("\n") : "(none)";	有条目就逐个拼成名称及用途再按换行连接；无条目时显示 (none)。
+160	promptSections.tools = `${tools}\n\nAdditional tools may be available.`;	把清单写进 tools 小节，并补一句提示说明还可能有其他可用工具。
+161	promptSections.rules = buildRules(declaredTools, toolGuidelines, promptGuidelines);	综合已声明工具、它们的规则以及额外提示要求，生成 rules 小节。
+162	promptSections.docs = `Pi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):	生成 docs 小节并约定什么时候读 Pi 自身的文档，避免每个普通编程问题都加载这些文档。
+163	- Main documentation: ${getReadmePath()}	将当前安装位置下的主 README 路径写到提示中，供模型定位总览。
+164	- Additional docs: ${getDocsPath()}	插入详细文档目录，作为随后的 docs 相对路径基准。
+165	- Examples: ${getExamplesPath()} (extensions, custom tools, SDK)	插入上游示例目录，供查扩展、自定义工具和 SDK 的实现用法。
+166	- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory	文字指明 docs 和 examples 的相对路径应以刚列出的目录定位。
+167	- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)	在提示中列出不同问题对应的具体文档和示例，供模型按主题选择。
+168	- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.`;	在实现 Pi 自身相关变更前，要求阅读对应材料及其引用的文档。
+169	}	右花括号与第 154 行配对，结束 else 分支（上面的判断“已提供自定义提示”未满足）。
+171	if (appendSystemPrompt) promptSections.addendum = appendSystemPrompt;	如有追加提示，把它写入单独的 addendum 小节。
+172	if (contextFiles.length > 0) promptSections.project_context = renderProjectContext(contextFiles);	已加载项目说明文件时，一次渲染路径与正文，存入 project_context。
+173	// A hidden reader is still reachable through another tool, so skills stay but the hint names no tool.	即使读取工具是间接可用的，模型仍可以使用技能，提示文字因此要适配入口。
+174	const readers = ["read", "bash"] as const;	按优先级列出 read、bash。as const 保留这两个字符串的精确类型和顺序。
+175	const skillFileReadTool =	开始决定技能目录应向模型推荐哪条文件读取途径。
+176	readers.find((tool) => declaredTools.includes(tool)) ??	优先在已经向模型声明的工具中找可用读取器；没找到时才评估下一行的间接途径。
+177	(readers.some((tool) => selectedTools.includes(tool)) ? "indirect" : undefined);	若已选工具里仍含读取器，则标为 indirect；连间接途径也不存在时返回 undefined。
+178	if (skillFileReadTool && skills.length > 0) {	只有能读取技能文件并且扫描到了技能，才有必要构造技能目录。
+179	const skillsPrompt = formatSkillsForPrompt(skills, skillFileReadTool).trim();	按实际读取途径渲染提示目录，再清理首尾空白。
+180	if (skillsPrompt) promptSections.skills = skillsPrompt;	内容非空才把它写入 skills 小节，避免创建空标签。
+181	}	右花括号与第 178 行配对，结束 if 分支（已启用可读技能文件的工具，而且当前有技能可列）。
+182	promptSections.cwd = cwd.replace(/\\/g, "/");	将工作目录里的反斜杠统一为斜杠，写进 cwd 小节。
+183	for (const [name, content] of Object.entries(customSections)) {	遍历用户提供的自定义小节，解构取得小节名与正文。
+184	if (content) promptSections[name] = content;	只有非空正文才按变量 name 对应的键写进提示字典。
+194	/**	从这里开始文档注释，说明 buildSystemPromptState 的系统提示构建规则。
+195	* The complete prompt state for `input`. A forced prompt is opaque and lives in `content`	强制提示被视为不可拆分的整体，完整文本会出现在 content 中。
+196	* with no sections; otherwise `content` is empty and the structured sections carry the prompt.	使用普通分节提示时，content 留空，有效文字由各个 sections 承载。
+197	*/	到这里结束对 buildSystemPromptState 的文档注释，下一行开始相应声明。
+198	export function buildSystemPromptState(input: BuildSystemPromptOptions): {	导出根据 BuildSystemPromptOptions 准备系统提示状态的函数，返回类型在后面两行定义。
+199	content: string;	结果始终有一个字符串 content，使用命名小节时它可以是空串。
+200	sections?: SystemPromptSections;	问号表示 sections 可以缺失，强制使用整段提示时无需返回小节对象。
+201	} {	右花括号与第 198 行配对，结束 buildSystemPromptState 的返回对象类型。左花括号开始 buildSystemPromptState 的函数体。
+202	if (input.forceSystemPrompt !== undefined) return { content: input.forceSystemPrompt };	检查的是是否提供，而非字符串是否为真，因此强制提示即使是空串也会覆盖原提示。
+203	return { content: "", sections: buildSystemPromptSections(input) };	未指定完整覆盖时，将正文位置留空，使用命名小节承载拼好的各部分。
+204	}	右花括号与第 201 行配对，结束 buildSystemPromptState 的函数体。
+206	/** Build the system prompt text, rendered exactly as the transcript's system message replays it. */	函数文档强调最后得到的文本会使用与会话回放相同的系统消息渲染规则。
+207	export function buildSystemPrompt(input: BuildSystemPromptOptions): string {	接收提示配置并直接返回纯文本，适用于需要完整可读提示的调用方。
+208	return getSystemMessageText({ role: "system", ...buildSystemPromptState(input), timestamp: 0 });	将组装状态展开成 system 消息，用共同的 getSystemMessageText 函数渲染；这里时间戳取 0。
+209	}	右花括号与第 207 行配对，结束 buildSystemPrompt 的函数体。
+216	export function diffSystemPromptSections(	导出计算两次系统提示之间局部更新的函数。
+217	previous: Record<string, string | null>,	previous 接收旧的小节字典，允许用 null 表示历史上已移除的值。
+218	current: SystemPromptSections,	current 提供现在期望存在的小节及其正文。
+219	): Record<string, string | null> | undefined {	返回值可以是包含字符串或 null 的补丁字典，也可以是表示无需更新的 undefined。
+220	const patch: Record<string, string | null> = {};	先创建空补丁，后续只往里面写变化的键。
+221	for (const [name, text] of Object.entries(current)) {	同时遍历当前小节的名字和文字，供逐键对照旧状态。
+222	if (previous[name] !== text) patch[name] = text;	如果旧值和当前正文不相等，就在同名补丁键里保存新文字。
+223	}	右花括号与第 221 行配对，结束从 Object.entries(current) 逐项取出 [name, text] 的循环体。
+224	for (const name of Object.keys(previous)) {	另遍历旧字典的所有键，以找出这一次完全不再出现的小节。
+225	if (current[name] === undefined) patch[name] = null;	当前字典缺少这个键时写入 null，明确指示回放者删除旧小节。
+226	}	右花括号与第 224 行配对，结束从 Object.keys(previous) 逐项取出 name 的循环体。
+227	return Object.keys(patch).length > 0 ? patch : undefined;	有变化才返回补丁对象，没有键就返回 undefined，免去一条无用的系统更新消息。
+228	}	右花括号与第 219 行配对，结束 diffSystemPromptSections 的函数体。
+
+@ packages/coding-agent/src/extensions/index.ts
+7	export const builtInExtensions: InlineExtension[] = [	内置扩展以数组登记，每项包含名字和用于初始化它的工厂函数。
+8	{ name: "llama.cpp", factory: llamaExtension, builtin: true },	用 llamaExtension 作为 llama.cpp 集成的入口，并标明它随 Pi 内置。
+9	// Replaceable: an extension that registers `codemode`, `tool_search`, or `/mcp` (such as a third-party	注册 codemode、tool_search 或 /mcp 等相关入口的外部扩展可参与替换内置功能。
+10	// MCP extension) takes over instead of running alongside the built-in one.	例如第三方 MCP 扩展可以接管原入口，避免相同功能在内置和外部两处同时执行。
+11	{ name: "codemode", factory: codemodeExtension, replaceable: true, builtin: true },	codemode 由 codemodeExtension 工厂创建，标明随 Pi 提供且允许其他扩展接管。
+12	{ name: "tool-search", factory: toolSearchExtension, replaceable: true, builtin: true },	工具搜索以 tool-search 为扩展名登记，其 factory 指向 toolSearchExtension。
+13	{ name: "mcp", factory: mcpExtension, replaceable: true, builtin: true },	MCP 通过 mcpExtension 工厂随 Pi 启动，也属于允许被外部实现接替的入口。
+14	];	右方括号与第 7 行配对，结束 builtInExtensions 的数组值。末尾分号结束这条声明或语句。
