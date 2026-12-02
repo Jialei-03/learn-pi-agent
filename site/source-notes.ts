@@ -1,43 +1,40 @@
 import { readFileSync } from 'node:fs';
 
-interface SourceLine {
-  source: string;
+export interface SourceGuide {
+  start: number;
+  end: number;
   note: string;
+  translation?: string;
+  isDocument?: boolean;
 }
 
-// Each row stores the original line alongside its explanation. Chapters can
-// quote overlapping ranges and still share the same verified annotation.
-const byFile = new Map<string, Map<number, SourceLine>>();
+// A single upstream range can be quoted in several chapters.
+const byFile = new Map<string, SourceGuide[]>();
 for (const name of ['loop', 'context', 'tools', 'integrations']) {
-  const input = readFileSync(new URL(`../course/annotations/${name}.txt`, import.meta.url), 'utf8');
-  let file = '';
+  const input = readFileSync(new URL(`../course/annotations/${name}.guide`, import.meta.url), 'utf8');
+  let guides: SourceGuide[] | undefined;
   for (const line of input.split('\n')) {
     if (!line.trim()) continue;
     if (line.startsWith('@ ')) {
-      file = line.slice(2);
-      if (byFile.has(file)) throw new Error(`重复的注释文件名：${file}`);
-      byFile.set(file, new Map());
+      const file = line.slice(2).trim();
+      if (byFile.has(file)) throw new Error(`重复的源码文件：${file}`);
+      guides = [];
+      byFile.set(file, guides);
       continue;
     }
-    // A tab inside the original source line is part of that source.
-    const match = /^(\d+)\t(.+)\t([^\t]+)$/.exec(line);
-    if (!file || !match) throw new Error(`注释格式错误：${name}.txt · ${line}`);
-    const n = Number(match[1]);
-    const fileNotes = byFile.get(file)!;
-    if (fileNotes.has(n)) throw new Error(`重复的注释：${file}:${n}`);
-    fileNotes.set(n, { source: match[2], note: match[3] });
+    const [range, note, translation, ...extra] = line.split('\t');
+    const match = /^(\d+)(?:-(\d+))?$/.exec(range);
+    if (!guides || !match || !note?.trim() || extra.length) throw new Error(`讲解格式错误：${name}.guide · ${line}`);
+    const start = Number(match[1]);
+    const end = Number(match[2] ?? match[1]);
+    if (start <= (guides.at(-1)?.end ?? 0) || end < start) throw new Error(`讲解范围错误：${name}.guide · ${range}`);
+    guides.push({ start, end, note, translation });
   }
 }
 
-export function sourceNotes(file: string, start: number, code: string): string[] {
-  const catalog = byFile.get(file);
-  return code.split('\n').map((raw, i) => {
-    const source = raw.trim();
-    if (!source) return '';
-    const n = start + i;
-    const annotation = catalog?.get(n);
-    if (!annotation) throw new Error(`缺少逐行注释：${file}:${n} · ${source}`);
-    if (annotation.source !== source) throw new Error(`源码已变更，请核对注释：${file}:${n} · ${source}`);
-    return annotation.note;
-  });
+export function sourceNotes(file: string, start: number, end: number): SourceGuide[] {
+  // A translation is shown only alongside the complete source range it describes.
+  return (byFile.get(file) ?? [])
+    .filter(guide => start <= guide.start && guide.end <= end)
+    .map(guide => ({ ...guide, isDocument: file.endsWith('.md') }));
 }

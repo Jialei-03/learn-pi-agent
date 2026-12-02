@@ -1,156 +1,88 @@
 import { plainCodeRows, renderLineGuide } from './line-guide.js';
 
-// 第 1 章回放展示从真实会话整理出的 Chat Completions 请求字段。
-// 调用编号来自响应，下一次请求的历史里同时包含原调用与本地工具结果。
-const roles = {
-  system: '系统指令',
-  user: '用户提问',
-  assistant: '已有的助手回复',
-  tool: '本地工具结果',
-};
+function requestField(path, value, request) {
+  const [field, index, key, item, member, subkey] = path;
+  if (field === 'model') return 'Pi 将这个模型标识交给已配置的接口。同一标识也保存在这一轮的助手消息里。';
+  if (field === 'stream') return '请求使用 SSE。Pi 会陆续收到文本和工具参数的分片，等这一轮结束后才知道完整工具调用。';
+  if (field === 'stream_options' && index === 'include_usage') return 'Pi 要求流式响应也包含 token 用量。收到的统计会记入助手消息的 usage。';
+  if (field === 'max_completion_tokens') return '这是本次请求设置的生成上限。实际消耗的输出 token 数由响应报告。';
 
-// The replay passes the captured request body, including the tool schema Pi sent.
-function toolSchemaNote(path, closing) {
-  const [, index, member, field, section, prop, detail] = path;
-  if (index === undefined) return closing ? '本次发给模型的工具目录到这里结束。' : 'Pi 在请求中列出这轮允许模型选择的工具。';
-  if (member === undefined) return closing ? '这一项工具声明到这里结束。' : '开始读取一个可用工具的接口说明。';
-  if (member === 'type') return 'function 表示这是一个可以按名字和参数请求调用的函数工具。';
-  if (!field) return closing ? '函数的说明和参数已列完。' : '这里声明函数名、用途以及调用时应提交的参数格式。';
-  if (field === 'name') return '这是注册时使用的工具名。模型要读文件时会在响应的 tool_calls 中用到它。';
-  if (field === 'description') return '模型会读到这段使用说明，包括支持的文件类型、截断限制和续读方式。';
-  if (!section) return closing ? 'read 的参数规范到此结束。' : 'parameters 是 JSON Schema，用来描述 read 接受什么参数。';
-  if (section === 'type') return 'object 表示调用 read 时要给一个带字段的参数对象。';
-  if (section === 'required') {
-    if (prop !== undefined) return 'path 是必填字段，模型得告诉 Pi 要读哪个文件。';
-    return closing ? '必填字段列完了。offset 和 limit 可以省略。' : 'required 列出每次调用都要提供的字段。';
+  if (field === 'tools') {
+    if (index === undefined) return '下面是 Pi 这次发给模型的工具说明。模型可以据此生成调用请求，执行代码仍留在本地。';
+    const definition = request.tools[index]?.function;
+    if (definition?.name !== 'read' || key !== 'function') return '';
+    if (item === 'description') return '这段说明告诉模型 read 能处理哪些文件、输出如何截断，以及读不完时怎样继续。';
+    if (item === 'parameters' && member === 'required' && path.length === 5) return '模型调用 read 必须指定 path；offset 和 limit 可省略。';
+    if (item === 'parameters' && member === 'properties' && path.length === 5) return 'path 可以是相对或绝对路径。offset 从第 1 行开始计数，limit 约束本次最多返回的行数。';
+    return '';
   }
-  if (!prop) return closing ? '可用参数已列完。' : 'properties 下面分别定义文件路径、起始行和读取行数。';
-  const meanings = { path: '要读取的文件路径', offset: '起始行号，从 1 开始', limit: '本次最多读取的行数' };
-  if (!detail) return closing ? `${prop} 的定义到此结束。` : `${prop} 表示${meanings[prop]}。`;
-  if (detail === 'type') return prop === 'path' ? '路径是字符串，可使用绝对或相对路径。' : '这里要求数值，模型填写参数时不需要给数字加引号。';
-  return `这是 Pi 发给模型的参数说明，解释${meanings[prop]}。`;
-}
 
-function noteFor(path, value, wire, callsById, closing) {
-  if (!path.length) return closing ? '这一轮的请求体到这里结束。' : '这是 Pi 实际发出的 HTTP JSON 请求体，记录已替换本地路径。';
-  const [field, index, key, itemIndex, itemKey, fnKey] = path;
-  if (field === 'model') return 'Pi 在这次请求里填写的模型 ID。可以和响应中的 model 字段对照。';
-  if (field === 'stream') return 'true 要求接口逐步返回 SSE 事件，Pi 可以边接收边解析。';
-  if (field === 'stream_options') {
-    if (index === 'include_usage') return 'true 要求在流里提供 token 用量，本次接口确实返回了 usage。';
-    return closing ? '流式返回的附加选项到这里结束。' : '这一项配置流式回复还要返回哪些数据。';
+  if (field !== 'messages') return '';
+  if (index === undefined) {
+    const roles = value.map(message => message.role).join(' → ');
+    return `这一轮按 ${roles} 的顺序发送 ${value.length} 条消息。`;
   }
-  if (field === 'max_completion_tokens') return '这是请求允许的最大生成 token 数。实际消耗见响应的 usage.completion_tokens。';
-  if (field === 'tools') return toolSchemaNote(path, closing);
-  if (field !== 'messages') return `接口请求中的 ${path.join('.')} 字段。`;
-  if (index === undefined) return closing ? '以上消息按列出的顺序一同发送。' : `本次请求带有 ${value.length} 条消息，按发送顺序排列。`;
-  const message = wire.messages[index];
-  if (!key) return `第 ${index + 1} 条消息（${roles[message.role] ?? message.role}）${closing ? '到这里结束' : '从这里开始'}。`;
-  if (key === 'role') return ({
-    system: 'system 表示 Pi 装配的系统提示，约定助手职责、当前环境和可用操作。',
-    user: 'user 表示用户交给 Pi 的提问。',
-    assistant: 'assistant 表示上一轮模型给出的回复，这次作为历史一起送回。',
-    tool: 'tool 表示接下来是 Pi 在本地执行工具取得的结果。',
-  })[value];
-  const origin = callsById.get(message.tool_call_id);
-  if (key === 'tool_call_id' && origin) return `Pi 带回第 ${origin.messageIndex + 1} 条助手消息中 ${origin.call.function.name} 的调用 ID，模型接口便能配对请求和结果。`;
+  const message = request.messages[index];
   if (key === 'content') {
-    if (message.role === 'system') return '这里可以直接读到 Pi 发给模型的整段系统提示。JSON 字符串中的反斜杠 n 代表换行。';
-    if (message.role === 'user') {
-      if (itemIndex === undefined) return closing ? '这条用户消息的内容块已经列完。' : 'Pi 将这条用户输入编码为一个内容块数组。';
-      if (!itemKey) return closing ? '这段用户文字到此结束。' : '数组里这一项保存用户交给 Pi 的文本。';
-      return itemKey === 'type' ? 'text 说明这是一个文本内容块。' : '这里是用户的原话。第二次请求仍会包含这条要求。';
-    }
-    if (message.role === 'assistant') return '模型在提出工具调用时一同返回的可见文字。具体请求执行什么操作见 tool_calls。';
-    if (origin) return `Pi 的 ${origin.call.function.name} 执行后，文件内容与续读提示随 tool 消息进入下一轮。`;
+    if (message.role === 'system') return '这段系统提示由 Pi 在发请求前组装，其中能查到工具说明、工作约定和工作目录。';
+    if (message.role === 'user' && member === 'text') return '这次确切的文件和行范围来自用户。下一轮把提问连同工具结果一并发回。';
+    if (message.role === 'assistant' && item === undefined) return '上一轮助手在请求工具前说的话保留在历史里，选择的工具和实参另存在 tool_calls。';
+    if (message.role === 'tool') return 'read 返回的 README 正文和续读提示都在这段文本里，模型下一轮可以直接据此回答。';
   }
-  if (key === 'tool_calls') {
-    if (itemIndex === undefined) return closing ? '这条回复的工具调用到此列完。' : '这里保留上一轮模型提出的调用，后面才能和实际结果配对。';
-    const call = message.tool_calls[itemIndex];
-    if (!itemKey) return closing ? '这一项调用的编号、名称与参数到此结束。' : `第 ${itemIndex + 1} 项调用要求执行 ${call.function.name}。`;
-    if (itemKey === 'id') return '这个编号已经出现在模型接口送来的 SSE 事件中，Pi 后续用同一编号关联本地工具结果。';
-    if (itemKey === 'type') return 'function 表示模型选择了函数工具。';
-    if (!fnKey) return closing ? '函数名和参数到此结束。' : 'function 对象装着模型选择的函数名和实参。';
-    if (fnKey === 'name') return `Pi 按名字找到已经注册的 ${value} 工具。`;
-    if (fnKey === 'arguments') return '这个外层字段是 JSON 字符串。解码后，path、offset、limit 指定本次具体读取的文件和行范围。';
+  if (key === 'tool_call_id') {
+    const call = request.messages.flatMap(m => m.tool_calls ?? []).find(c => c.id === value);
+    if (call) return `这里回传上一条助手消息中 ${call.function.name} 的调用 ID，接口因此能把工具结果与对应的请求配对。`;
   }
-  return `这条消息的 ${path.slice(2).join('.')} 字段。`;
+  if (key === 'tool_calls' && member === 'id') return '同一个 ID 可在上一轮 SSE 的工具增量中找到。Pi 保留它，再与随后那条工具结果配对。';
+  if (key === 'tool_calls' && member === 'function' && subkey === 'arguments') {
+    return '在 HTTP 协议里，arguments 的值是一段 JSON 字符串。解析后才得到交给 read 的路径、起始行和读取行数。';
+  }
+  return '';
 }
 
-const messageFields = {
-  api: 'Pi 选用的适配协议。这个值决定怎样把供应商的数据翻译成 Pi 消息。',
-  provider: '本地配置的 provider 名，用于选择端点和模型。它不是对服务商身份的独立证明。',
-  model: 'Pi 在这里保留本轮选用的模型 ID，可与 HTTP 请求和响应核对。',
-  responseId: '这是接口对整次回复给出的 ID。具体的工具调用另有自己的 id。',
-  rawStopReason: '模型接口原样给出的停止原因，便于和上一层的归一化值比对。',
-  stopReason: 'Pi 内部归一化后的停止原因。toolUse 把完整工具调用交给循环，stop 表示模型正常结束这轮生成。',
-  thinkingLevel: 'Pi 为本轮请求记录的思考级别。实际返回的 token 用量见 usage。',
-  durationMs: 'Pi 记录的这次操作耗时，单位为毫秒。',
-  timestamp: 'Pi 消息的时间戳，单位是从 Unix 纪元起算的毫秒。',
-  toolCallId: 'Pi 把前一条助手消息中 toolCall 的 id 复制到这里，用来匹配执行结果。',
-  toolName: '这里记录实际完成的本地工具名。',
-  isError: 'false 表示工具执行成功。单凭调用 ID 无法判断执行结果。',
-  aborted: 'false 表示本次运行收尾时没有被取消。',
-};
-const usageFields = {
-  input: 'Pi 归入普通输入的 token 数，已命中缓存的部分单独记在 cacheRead。',
-  output: '本轮输出 token 数，使用接口返回的 completion_tokens。',
-  cacheRead: '输入中由接口报告为缓存命中的 token 数。',
-  cacheWrite: '本轮计入写入提示缓存的 token 数。',
-  reasoning: '供应商单列的推理 token 数。它已经包含在本轮输出用量中。',
-  totalTokens: '供应商或适配器记录的本轮 token 总数，可以与线上 usage 对照。',
-};
-
-function nativeNote(path, value, message, closing) {
-  const [field, index, key, arg] = path;
-  if (!field) return closing ? '这条 Pi 原生记录到这里结束。' : '这是官方 Pi 进程输出的本地 JSON 记录，消息字段使用 Pi 的命名。';
-  if (field === 'role') return value === 'toolResult' ? 'toolResult 表示这条记录来自本地工具执行。' : 'assistant 表示 Pi 把本轮模型输出组装成了一条助手消息。';
-  if (field === 'type') return 'agent_settled 表示这次运行已收尾，宿主可以继续接收请求。';
+function nativeField(path, value, message) {
+  const [field, index, key] = path;
+  if (field === 'type' && value === 'agent_settled') return '会话已经完成收尾：客户端可以停止显示忙碌状态。aborted 记录这次运行是否被中止。';
+  if (field === 'toolCallId') return '这条本地工具结果沿用助手 toolCall 的 id。适配器向模型发回结果时，相同的值会写进 tool_call_id。';
+  if (field === 'isError') return value ? '工具将本次执行标记为失败，模型会收到失败结果。' : '本地 read 成功完成。判断执行结果看这个布尔值；调用 ID 负责配对。';
   if (field === 'content') {
-    if (index === undefined) return closing ? '这条消息的内容块已经列完。' : 'Pi 把这条消息保存成有序的内容块数组。';
-    const block = message.content[index];
-    if (!key) return `第 ${index + 1} 个内容块的类型是 ${block.type}，${closing ? '到这里结束' : '从这里开始'}。`;
-    if (key === 'type') return `类型标签 ${value} 决定循环怎样读取这个内容块。`;
-    if (key === 'text') return message.role === 'toolResult' ? '这是 Pi 的 read 返回的文本，末尾含下一次续读的位置。' : '这是 Pi 保留的助手可见正文，换行以 JSON 字符串形式显示。';
-    if (key === 'thinking') return '记录保留了思考块的存在，公开文件已隐去其正文。';
-    if (key === 'id') return '工具调用编号已从接口响应传到 Pi 的工具调用对象。';
-    if (key === 'name') return '循环按这个名字选择已注册的本地工具。';
-    if (arg === 'path') return '内置 read 将打开这个路径，这次使用相对工作目录的 README.md。';
-    if (arg === 'offset') return '从文件的这一行开始读取，行号从 1 起算。';
-    if (arg === 'limit') return '本次最多读取这么多行。文件的剩余内容留待下一次请求。';
-    if (key === 'arguments') return closing ? 'read 的实参到此列完。' : '此时 arguments 已是 Pi 解码后的对象，工具可以直接读取字段。';
+    if (key === 'text') {
+      if (message.role === 'toolResult') return '前几行是文件原文，末尾的 offset 提示由 read 加入，告诉模型从哪里续读。';
+      if (message.stopReason === 'toolUse') return '助手先给出可见文字，再用同一条消息的 toolCall 请求实际读取。';
+      return '这是助手在拿到工具结果之后给用户的可见回答。JSON 中的换行会在界面渲染成多行。';
+    }
+    if (key === 'thinking' && value === '[redacted]') return '公开录制保留了思考块的类型，将该块的正文替换为 [redacted]。';
+    if (key === 'id' && message.content[index]?.type === 'toolCall') return '接口响应里分片到达的工具调用，现在已经成为带完整 ID 的 Pi 内容块。';
+    if (key === 'arguments' && path.length === 3) return '在 Pi 的 toolCall 中，arguments 已从协议字符串解码为对象；read 能直接取出 path、offset 和 limit。';
+  }
+  if (field === 'api') return 'openai-completions 是 Pi 使用的协议适配器。provider 是本地配置的提供商名称，model 是选用的模型标识。';
+  if (field === 'responseId') return '接口为整条模型回复分配的标识。一次回复里可以有工具调用，每个调用另有自己的 id。';
+  if (field === 'rawStopReason') {
+    if (value === 'tool_calls') return '接口以 tool_calls 结束生成，Pi 将它归一化为 toolUse，交回循环处理这条消息里的工具请求。';
+    if (value === 'stop') return '接口报告正常完成生成，Pi 在这次助手消息中同样保存 stop。';
   }
   if (field === 'usage') {
-    if (!index) return closing ? '这一轮用量数据到此结束。' : 'Pi 把本轮用量分为输入、输出与缓存，并另列成本字段。';
-    if (index === 'cost') {
-      if (!key) return closing ? '成本字段到这里结束。' : '这是 Pi 的成本记录。本次自定义模型没有配置单价，不能从这里推断实际账单。';
-      if (key === 'totalFromProvider') return 'false 表示总成本没有直接取自模型服务的账单。';
-      return `Pi 成本记录里的 ${key} 项，以本地模型定价配置为依据。`;
-    }
-    if (usageFields[index]) return usageFields[index];
+    if (index === 'input') return 'Pi 在 input 中只计普通输入，命中缓存的输入另列为 cacheRead，因此核对接口的 prompt_tokens 时需把两者相加。';
+    if (index === 'reasoning' && value > 0) return '接口单列了这部分推理 token，它们已经计入 output；计算总数时无需再加一次。';
+    if (index === 'cost' && key === undefined) return '本次配置没有提供模型单价，以下成本项为零；totalFromProvider 为 false，表示总额没有取自服务商账单。';
   }
-  return messageFields[field] ?? `Pi 记录的 ${path.join('.')} 字段。`;
+  return '';
 }
 
 export function wireBoxHtml(wire, escapeHtml) {
-  const callsById = new Map();
-  for (const [messageIndex, message] of (wire.messages ?? []).entries()) {
-    for (const call of message.tool_calls ?? []) callsById.set(call.id, { call, messageIndex });
-  }
-  // 原文完全由 JSON.stringify 生成；按相同的对象键 / 数组下标顺序为每行配解释。
-  const source = JSON.stringify(wire, null, 2).split('\n');
+  const rows = JSON.stringify(wire, null, 2).split('\n');
+  const describe = Array.isArray(wire.messages) ? requestField : nativeField;
   const notes = [];
   function visit(value, path) {
-    const add = closing => notes.push(wire.messages ? noteFor(path, value, wire, callsById, closing) : nativeNote(path, value, wire, closing));
-    add(false);
+    notes.push(describe(path, value, wire) || '');
     if (!value || typeof value !== 'object') return;
-    const entries = Array.isArray(value) ? [...value.entries()] : Object.entries(value);
-    if (!entries.length) return; // JSON.stringify 把空数组 / 空对象写在同一行。
-    for (const [key, child] of entries) visit(child, [...path, key]);
-    add(true);
+    const children = Array.isArray(value) ? [...value.entries()] : Object.entries(value);
+    if (!children.length) return; // Empty containers occupy a single JSON line.
+    for (const [key, child] of children) visit(child, [...path, key]);
+    notes.push('');
   }
   visit(wire, []);
-  const body = plainCodeRows(source, notes, 1, escapeHtml);
+  const body = plainCodeRows(rows, notes, 1, escapeHtml);
   const guide = renderLineGuide(notes, 1, escapeHtml);
-  return `<figure class="src annotated-box"><figcaption><span class="src-lang">JSON</span><button class="note-toggle" type="button" aria-pressed="true">逐行注释</button><button class="copy" type="button" aria-label="复制原始 JSON">复制</button></figcaption><pre class="shiki annotated-lines"><code>${body}</code></pre>${guide}</figure>`;
+  return `<figure class="src annotated-box"><figcaption><span class="src-lang">JSON</span><button class="note-toggle" type="button" aria-pressed="true">字段说明</button><button class="copy" type="button" aria-label="复制原始 JSON">复制</button></figcaption><pre class="shiki annotated-lines"><code>${body}</code></pre>${guide}</figure>`;
 }

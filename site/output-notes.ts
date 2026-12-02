@@ -1,17 +1,17 @@
-// 每份示例依原顺序对齐实际行和中文注释。空白行由读取器保留。
-type ExplainedLine = readonly [expected: string | RegExp, note: string];
+// 与实际输出逐行对齐；只有需要说明的内容才附文字。
+type ExplainedLine = readonly [expected: string | RegExp, note?: string];
 const examples: Record<string, ExplainedLine[][]> = {
   "lab node labs/ch01/pi-evidence.mjs wire": [
     [
-      ["实际 HTTP 请求体与 SSE 响应的字段摘录。块序号按每轮收到的 JSON 数据从 1 计，[DONE] 单列。", "每轮 SSE 块从 1 重新计数。[DONE] 是流的终止标记，单独记录在 doneMarker 字段。"],
+      ["实际 HTTP 请求体与 SSE 响应的字段摘录。块序号按每轮收到的 JSON 数据从 1 计，[DONE] 单列。", "同一轮、同一个工具调用下标的参数碎片要按到达顺序拼接。[DONE] 标记流结束；Pi 从响应的停止原因识别工具请求。"],
     ],
     [
-      ["第 2 次 HTTP 请求实际发出的工具结果", "下面展开同一次运行的第二个实际 HTTP 请求，摘出其中那条工具结果消息。"],
-      ["{", "这个左花括号开始一条 Chat Completions 消息。"],
+      ["第 2 次 HTTP 请求实际发出的工具结果"],
+      ["{"],
       ["\"role\": \"tool\",", "tool 表示这段内容由本地工具产生，Pi 把它写进请求。"],
       ["\"content\": \"# Pi\\n\\nPi is a minimal, extensible agent harness that you can make your own.\\n\\n[192 more lines in file. Use offset=16 to continue.]\",", "JSON 字符串中的换行转义对应 README 正文及 Pi 附加的续读提示。"],
       ["\"tool_call_id\": \"call_01a232b74bde721796ad2c95\"", "工具结果填写原先在 SSE 里收到的调用编号，可以向上比对第一条包含 id 的分片。"],
-      ["}", "这条请求里的工具结果消息到此结束。"],
+      ["}"],
     ],
   ],
   "lab node labs/ch07/pi-session-evidence.mjs": [
@@ -35,8 +35,8 @@ const examples: Record<string, ExplainedLine[][]> = {
   ],
   "fence text": [
     [
-      ["# Pi", "井号是 README 的 Markdown 标题语法，Pi 读取到了这个标题本身。"],
-      ["Pi is a minimal, extensible agent harness that you can make your own.", "README 正文把 Pi 描述为可扩展的 Agent 框架；这是文件里的原句。"],
+      ["# Pi"],
+      ["Pi is a minimal, extensible agent harness that you can make your own.", "这句话是 README 对项目的定义：Pi 提供一个精简、可扩展、可自行定制的 Agent 运行框架。"],
       ["[192 more lines in file. Use offset=16 to continue.]", "方括号内是 read 工具附加的续读信息。尚有 192 行，从第 16 行继续就能接上。"],
     ],
   ],
@@ -62,12 +62,12 @@ function describeLines(key: string, code: string): string[] {
     }
     if (index === candidate.length && index === visible.length) {
       let position = 0;
-      return lines.map(line => line.trim() ? candidate[position++][1] : '');
+      return lines.map(line => line.trim() ? (candidate[position++][1] ?? '') : '');
     }
     matchedPrefix = Math.max(matchedPrefix, index);
   }
   const context = visible[matchedPrefix] ?? '（输出提前结束）';
-  throw new Error(`缺少逐行解读：${key}，第 ${matchedPrefix + 1} 个非空行：${context}`);
+  throw new Error(`输出与字段说明使用的录制不一致：${key}，第 ${matchedPrefix + 1} 个非空行：${context}`);
 }
 
 export function fenceNotes(code: string, lang: string): string[] {

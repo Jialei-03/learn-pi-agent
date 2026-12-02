@@ -24,8 +24,8 @@ import { PI, chapters, parts } from '../course/syllabus.ts';
 import { layout, homePage, interviewPage, mapPage, setSections, sourceIndexPage, type PageMeta } from './templates.ts';
 import { numberChapter, parseSteps, renderSteps, renderTabs } from './book.mjs';
 
-import { renderLineGuide, plainCodeRows } from './static/line-guide.js';
-import { sourceNotes } from './source-notes.ts';
+import { renderGuide, renderLineGuide, fieldGuides, plainCodeRows } from './static/line-guide.js';
+import { type SourceGuide, sourceNotes } from './source-notes.ts';
 import { fenceNotes, labCommandNote, labOutputNotes } from './output-notes.ts';
 import { courseMap } from '../scripts/course-map.mjs';
 
@@ -55,11 +55,11 @@ const highlighter = await createHighlighter({
 });
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-const noteButton = '<button class="note-toggle" type="button" aria-pressed="true">逐行注释</button>';
+const noteButton = (label: string) => `<button class="note-toggle" type="button" aria-pressed="true">${label}</button>`;
 
-function highlight(code: string, lang: string, options: { start?: number; hl?: Set<number>; notes?: string[] } = {}) {
+function highlight(code: string, lang: string, options: { start?: number; hl?: Set<number>; guides?: SourceGuide[] } = {}) {
   const language = highlighter.getLoadedLanguages().includes(lang) ? lang : 'text';
-  const first = options.notes?.findIndex(Boolean);
+  const groups = options.guides ?? [];
   const html = highlighter.codeToHtml(code, {
     lang: language,
     themes: { light: 'github-light', dark: 'github-dark-dimmed' },
@@ -69,20 +69,20 @@ function highlight(code: string, lang: string, options: { start?: number; hl?: S
       line(node, line) {
         const n = line + (options.start ?? 1) - 1;
         if (options.hl?.has(n)) this.addClassToHast(node, 'hl');
-        if (!options.notes) return;
+        if (!options.guides) return;
         node.properties['data-line'] = n;
         node.children = [{ type: 'element', tagName: 'span', properties: { className: ['line-code'] }, children: node.children }];
-        if (options.notes[line - 1]) {
-          const current = line - 1 === first;
-          if (current) this.addClassToHast(node, 'is-current');
+        const group = groups.find(g => g.start <= n && n <= g.end);
+        if (group) {
+          node.properties['data-guide'] = group.start;
           node.properties.role = 'button';
-          node.properties.tabIndex = current ? 0 : -1;
-          node.properties.title = `查看第 ${n} 行注释`;
+          node.properties.tabIndex = n === groups[0].start ? 0 : -1;
+          node.properties.title = group.start === group.end ? `查看第 ${n} 行说明` : `查看第 ${group.start}–${group.end} 行讲解`;
         }
       },
     }],
   });
-  return options.notes ? html + renderLineGuide(options.notes, options.start ?? 1, esc) : html;
+  return html + renderGuide(groups, esc, '代码讲解');
 }
 
 const langOf = (path: string) => ({ ts: 'ts', tsx: 'ts', js: 'js', mjs: 'js', json: 'json', md: 'markdown', sh: 'bash', yaml: 'yaml', jsonl: 'jsonl' })[path.split('.').pop() ?? ''] ?? 'text';
@@ -110,11 +110,20 @@ function findSymbol(lines: string[], name: string): [number, number] | undefined
   return undefined;
 }
 
+const upstreamFiles = new Map<string, string[]>();
+
 function excerpt(base: string, spec: string, where: string): Excerpt | undefined {
   const [file, anchor = ''] = spec.split('#');
   const path = join(base, file);
   if (!existsSync(path)) { errors.push(`${where}: 找不到文件 ${file}`); return; }
-  const lines = readFileSync(path, 'utf8').split('\n');
+  let lines: string[];
+  if (base === PI_SRC) {
+    const pinned = upstreamFiles.get(file) ?? execFileSync('git', ['-C', PI_SRC, 'show', `${PI.commit}:${file}`], { encoding: 'utf8' }).split('\n');
+    upstreamFiles.set(file, pinned);
+    lines = pinned;
+  } else {
+    lines = readFileSync(path, 'utf8').split('\n');
+  }
   let range: [number, number] | undefined;
   const lineMatch = anchor.match(/^L(\d+)(?:-L(\d+))?$/);
   // region:名字 —— 源码里用 `// #region 名字` 和 `// #endregion` 标出的一段（会随代码移动，不怕行号变化）
@@ -160,12 +169,13 @@ function renderExcerpt(kind: 'pi' | 'code', args: string, where: { slug: string;
     else if (ex.file.includes('/docs/') || ex.file.endsWith('README.md')) source += ' · 上游文档';
   }
   if (kind === 'code') source = '课程仓库';
+  const guides = sourceNotes(ex.file, ex.start, ex.end);
   const badge = `<span class="src-badge ${kind}">${source}</span>`;
   const label = opts.title ? `<span class="src-title">${esc(decodeURIComponent(opts.title))}</span>` : '';
   const collapsed = opts.collapse === 'true' || (opts.collapse !== 'false' && lineCount > 60);
   return `<figure class="src annotated-box ${kind}${collapsed ? ' collapsible collapsed' : ''}">
-<figcaption>${badge}<a class="src-path" href="${url}" target="_blank" rel="noopener">${esc(ex.file)}<span class="src-lines">:${ex.start}${ex.end > ex.start ? '–' + ex.end : ''}</span></a>${label}${noteButton}<button class="copy" type="button" aria-label="复制代码">复制</button></figcaption>
-${highlight(ex.code, opts.lang ?? langOf(ex.file), { start: ex.start, hl, notes: sourceNotes(ex.file, ex.start, ex.code) })}
+<figcaption>${badge}<a class="src-path" href="${url}" target="_blank" rel="noopener">${esc(ex.file)}<span class="src-lines">:${ex.start}${ex.end > ex.start ? '–' + ex.end : ''}</span></a>${label}${guides.length ? noteButton('分段讲解') : ''}<button class="copy" type="button" aria-label="复制代码">复制</button></figcaption>
+${highlight(ex.code, opts.lang ?? langOf(ex.file), { start: ex.start, hl, guides })}
 ${collapsed ? `<button class="expand" type="button">展开全部 ${lineCount} 行</button>` : ''}
 </figure>`;
 }
@@ -220,7 +230,7 @@ function renderLab(args: string, where: string, recorded: boolean) {
     ? `<div class="lab-md">${md.render(output)}</div>`
     : renderMixedOutput(output, text => labOutputNotes(command, text));
   return `<figure class="lab annotated-box">
-<figcaption><code class="lab-cmd"><span>$</span> ${esc(command)}</code><span class="lab-label">${recorded ? '历史录制 · 本地读取' : '本地运行输出'}</span>${noteButton}<button class="copy" type="button" data-copy="${esc(command)}">复制命令</button></figcaption>
+<figcaption><code class="lab-cmd"><span>$</span> ${esc(command)}</code><span class="lab-label">${recorded ? '历史录制 · 本地读取' : '本地运行输出'}</span>${body.includes('class="line-guide"') ? noteButton('输出说明') : ''}<button class="copy" type="button" data-copy="${esc(command)}">复制命令</button></figcaption>
 <p class="command-note">${esc(labCommandNote(command))}</p>
 ${body}
 </figure>`;
@@ -233,8 +243,8 @@ function renderInclude(file: string, where: string) {
   const content = readFileSync(path, 'utf8').trimEnd();
   const body = file.endsWith('.txt') && /^\|.*\n\|\s*-{3}/m.test(content)
     ? renderMixedOutput(content, text => labOutputNotes(file, text))
-    : highlight(content, langOf(file), { notes: sourceNotes(file, 1, content) });
-  return `<figure class="src plain recorded annotated-box"><figcaption><span class="src-lang">${esc(file)}</span>${noteButton}<button class="copy" type="button" data-copy="${esc(content)}">复制</button></figcaption>${body}</figure>`;
+    : highlight(content, langOf(file), { guides: sourceNotes(file, 1, content.split('\n').length) });
+  return `<figure class="src plain recorded annotated-box"><figcaption><span class="src-lang">${esc(file)}</span>${body.includes('class="line-guide"') ? noteButton('输出说明') : ''}<button class="copy" type="button" data-copy="${esc(content)}">复制</button></figcaption>${body}</figure>`;
 }
 
 function renderTrace(args: string, where: string) {
@@ -292,8 +302,8 @@ md.renderer.rules.fence = (tokens, i) => {
   const lang = token.info.trim().split(/\s+/)[0] || 'text';
   if (lang === 'mermaid') return `<figure class="diagram lesson-diagram"><pre class="mermaid">${esc(token.content)}</pre><figcaption>示意图 · 点击放大</figcaption></figure>`;
   const code = token.content.replace(/\n$/, '');
-  const notes = fenceNotes(code, lang);
-  return `<figure class="src plain annotated-box"><figcaption><span class="src-lang">${esc(lang === 'text' ? '' : lang)}</span>${noteButton}<button class="copy" type="button" aria-label="复制代码">复制</button></figcaption>${highlight(code, lang, { notes })}</figure>`;
+  const guides = fieldGuides(fenceNotes(code, lang), 1);
+  return `<figure class="src plain annotated-box"><figcaption><span class="src-lang">${esc(lang === 'text' ? '' : lang)}</span>${guides.length ? noteButton('输出说明') : ''}<button class="copy" type="button" aria-label="复制代码">复制</button></figcaption>${highlight(code, lang, { guides })}</figure>`;
 };
 md.renderer.rules.table_open = () => '<div class="table-wrap"><table>';
 md.renderer.rules.table_close = () => '</table></div>';

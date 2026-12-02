@@ -70,7 +70,7 @@ function selectCodeLine(origin, key) {
   const guide = pre?.nextElementSibling;
   if (!guide?.classList.contains('line-guide')) return;
 
-  let entry = guide.querySelector(`li[data-line="${origin.dataset.line}"]`);
+  let entry = guide.querySelector(`li[data-line="${origin.dataset.guide ?? origin.dataset.line}"]`);
   if (key === 'ArrowDown') entry = entry?.nextElementSibling ?? entry;
   if (key === 'ArrowUp') entry = entry?.previousElementSibling ?? entry;
   if (key === 'Home') entry = guide.querySelector('li:first-child');
@@ -84,19 +84,20 @@ function selectCodeLine(origin, key) {
     box.classList.remove('notes-hidden');
     box.querySelector(':scope > figcaption > .note-toggle')?.setAttribute('aria-pressed', 'true');
   }
-  const previousRow = pre.querySelector('.is-current');
-  const previousEntry = guide.querySelector('.is-current');
-  previousRow?.classList.remove('is-current');
-  if (previousRow) previousRow.tabIndex = -1;
-  previousEntry?.classList.remove('is-current');
-  if (previousEntry) previousEntry.querySelector('.guide-number').tabIndex = -1;
-  row.classList.add('is-current');
-  row.tabIndex = 0;
+  for (const selected of pre.querySelectorAll('.line.is-current')) selected.classList.remove('is-current');
+  for (const tabbable of pre.querySelectorAll('.line[tabindex="0"]')) tabbable.tabIndex = -1;
+  const previous = guide.querySelector('li.is-current');
+  previous?.classList.remove('is-current');
+  guide.querySelector('.guide-number[tabindex="0"]')?.setAttribute('tabindex', '-1');
+
+  for (const member of pre.querySelectorAll(`.line[data-guide="${entry.dataset.line}"]`)) member.classList.add('is-current');
   entry.classList.add('is-current');
   const number = entry.querySelector('.guide-number');
   number.tabIndex = 0;
-  if (key) (fromGuide ? number : row).focus({ preventScroll: true });
-  revealWithin(pre, row);
+  const focusRow = !fromGuide && origin.dataset.guide === entry.dataset.line ? origin : row;
+  focusRow.tabIndex = 0;
+  if (key) (fromGuide ? number : focusRow).focus({ preventScroll: true });
+  revealWithin(pre, focusRow);
   revealWithin(guide, entry);
 }
 
