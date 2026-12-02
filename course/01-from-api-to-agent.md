@@ -106,20 +106,6 @@ Pi 把“工具、调用模型、循环”放进三个不同的层（第 0 章�
 
 这份记录把两层数据放在同一个文件里。`requests` 保存本机观察到的 HTTP 请求体和从 SSE 解出的响应字段，`events` 保存 Pi CLI 输出的选定事件。路径已脱敏，请求头和推理正文没有公开。打开记录中的 `fixture.sha256` 可以核对这次给 Pi 读的是哪份 README。[查看本次运行数据](https://github.com/Jialei-03/learn-pi-agent/blob/main/labs/ch01/recorded/pi-minimax-read.json)
 
-### 直接用 Pi 重跑这次读取
-
-先按录制说明准备 Pi 1.5.0、固定版本的 README 和自己的模型凭证。`course-minimax` 是这个隔离配置中为兼容接口起的名字。进入放有 README 的目录后，下面的命令直接启动官方 Pi。你能在标准输出里看到它发出的 JSON 事件，包括工具开始、工具结束和最终助手消息。[查看 models.json 配置和目录准备命令](https://github.com/Jialei-03/learn-pi-agent/blob/main/labs/ch01/recorded/README.md)
-
-```bash
-pi --mode json --print --no-session --offline \
-  --no-extensions --no-skills --no-prompt-templates \
-  --provider course-minimax --model MiniMax-M3.1-Flash --tools read \
-  '请先用 read 工具读取 README.md 从第 13 行起的 3 行，再根据这几行用一句中文说明 Pi 是什么。'
-```
-
-这里的 `--offline` 关闭启动时的联网检查。这条提问仍会发往所选模型，并消耗模型额度。普通 Pi 命令会显示本地事件；本页额外展示的 HTTP 请求体和 SSE 分片，来自录制时显式加载的旁路观察扩展。已保存的数据可以直接展开阅读。
-
-
 ### 工具调用的 ID 是谁给的？
 
 **这一次，Pi 从服务端的响应里拿到调用 ID。** 第一次响应的第 7 个 JSON 块已经有 `call_01a232b74bde721796ad2c95` 和工具名 `read`，那时参数还是空字符串，工具尚未执行。沿同一个 ID 在三个位置查找：

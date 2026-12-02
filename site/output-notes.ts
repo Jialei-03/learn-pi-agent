@@ -23,14 +23,6 @@ const examples: Record<string, ExplainedLine[][]> = {
       ["RPC get_state：messageCount=5，isStreaming=false，pendingMessageCount=0。", "第二个 Pi 进程已加载五条消息。查询时没有正在生成的回复，也没有等待处理的新消息。"],
     ],
   ],
-  "fence bash": [
-    [
-      ["pi --mode json --print --no-session --offline \\", "直接运行 Pi，以一行一条 JSON 输出事件，完成后退出。本次不保存会话文件；行末的反斜杠表示命令还没写完。"],
-      ["--no-extensions --no-skills --no-prompt-templates \\", "关闭自动加载扩展、Skill 和提示模板，让此次运行只使用指定的环境。"],
-      ["--provider course-minimax --model MiniMax-M3.1-Flash --tools read \\", "选择已配置的服务商和模型，本次只把内置 read 声明为可用工具。"],
-      ["'请先用 read 工具读取 README.md 从第 13 行起的 3 行，再根据这几行用一句中文说明 Pi 是什么。'", "单引号内是完整的用户输入。Pi 把它发给模型，由模型提出读取请求，再由 Pi 读取文件。"],
-    ],
-  ],
   "fence jsonl": [
     [
       ["{\"type\":\"get_state\",\"id\":\"state-1\"}", "这是写入 Pi 进程标准输入的一行 JSON。get_state 查询状态，state-1 是客户端自行选的请求编号。"],

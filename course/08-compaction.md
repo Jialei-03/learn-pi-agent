@@ -270,7 +270,7 @@ flowchart TB
 
 最后再发一问：“根据目前的会话上下文，Pi 的 README 把它描述成什么？用中文回答一句，不再调用工具。”在这次实际发出去的 HTTP 请求中，第二条消息的 `role` 是 `user`，`content[0].text` 把磁盘上的 `entry.summary` 全文包在 `<summary>` 标签内。随后是保留的 `assistant → user → assistant`，最后才是新问题。Pi 收到的回答仍能说出“极简且可扩展”，这一轮没有新的 `read` 事件。这里可以直接核对模型拿到了哪些材料；仅凭答案本身无法判断模型用了哪一段材料。[查看脱敏会话与出站 HTTP 消息摘录](https://github.com/Jialei-03/learn-pi-agent/blob/main/labs/ch08/recorded/pi-manual-compact.json)
 
-在课程仓库根目录运行 `node labs/ch08/pi-manual-compact.mjs` 可以离线核对两个 ID、摘要全文、保留消息与续接请求。已安装课程依赖并按第 1 章配置网关和 `MINIMAX_API_KEY` 后，运行 `node labs/ch08/pi-manual-compact.mjs --record /tmp/pi-manual-compact.json` 会以新的临时会话实际调用模型；新会话的 ID、摘要和用量会重新生成。[录制与离线核对脚本](https://github.com/Jialei-03/learn-pi-agent/blob/main/labs/ch08/pi-manual-compact.mjs)
+在课程仓库根目录运行 `node labs/ch08/pi-manual-compact.mjs` 可以离线核对两个 ID、摘要全文、保留消息与续接请求。安装课程依赖并按[录制说明](https://github.com/Jialei-03/learn-pi-agent/blob/main/labs/ch01/recorded/README.md#用自己的凭证再采集一次)设置 `MINIMAX_API_KEY` 后，运行 `node labs/ch08/pi-manual-compact.mjs --record /tmp/pi-manual-compact.json` 会以新的临时会话实际调用模型；新会话的 ID、摘要和用量会重新生成。[录制与离线核对脚本](https://github.com/Jialei-03/learn-pi-agent/blob/main/labs/ch08/pi-manual-compact.mjs)
 
 ## 常见问题
 
