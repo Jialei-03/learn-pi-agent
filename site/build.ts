@@ -8,7 +8,7 @@
 //   @pi packages/agent/src/agent-loop.ts#runLoop      按名字摘录一个函数 / 类型
 //   @code <file>#L1-L4                               展示课程仓库中记录实验的文件
 //   @lab <command> | md                               构建时真正运行实验，把输出嵌进页面
-//   @record node labs/ch01/pi-evidence.mjs summary | md          读取保存的记录，把其出处与本地运行区分开
+//   @record node labs/ch01/pi-evidence.mjs wire                  读取保存的记录，把其出处与本地运行区分开
 //   @trace node labs/ch01/pi-evidence.mjs trace               生成可交互的消息回放
 //   @figure assets/xxx.png 说明文字                    插图；@figure pending 说明文字 显示待补插画
 //   ::: predict / ??? / :::                           先预测再揭晓

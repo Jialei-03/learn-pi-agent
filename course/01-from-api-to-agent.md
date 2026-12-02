@@ -100,11 +100,7 @@ Pi 把“工具、调用模型、循环”放进三个不同的层（第 0 章�
 
 > 请先用 read 工具读取 README.md 从第 13 行起的 3 行，再根据这几行用一句中文说明 Pi 是什么。
 
-第一次 HTTP 请求里的 `messages` 只有两条。`system` 以 “You are a coding assistant running inside pi, a coding agent harness.” 开头，接下来列出可用的 `read` 和操作规则。`user` 才是上面的问题。请求体顶层另有 `tools` 数组，里面的 `function.parameters` 告诉服务端 `path`、`offset`、`limit` 各能填什么。此时模型收到的是问题、说明和规则，文件第 13 行的文字还在本地磁盘上。
-
-@record node labs/ch01/pi-evidence.mjs summary
-
-点开下面的第 1 次请求与回复，先找服务端送回的 `read`。再看中间的工具执行，工具返回的 `content` 是实际读取的文本。最后打开第 2 次请求，此时 `messages` 增到四条：原有的 `system`、`user`，加上刚才的 `assistant` 工具请求和 Pi 回填的 `tool`。模型读到这四条以后，才写出它对 Pi 的一句话说明。
+第一次请求里，`system` 说明 Pi 的职责和可用工具，`user` 是上面的问题。`read` 的参数说明放在请求体的 `tools` 字段里。这时 README 的内容还在磁盘上。看下面的回放时，比较两次请求的 `messages`：第二次多了模型要求读文件的 `assistant` 消息，以及 Pi 把文件内容送回去的 `tool` 消息。
 
 @trace node labs/ch01/pi-evidence.mjs trace
 

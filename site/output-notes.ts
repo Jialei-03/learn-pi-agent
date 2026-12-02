@@ -1,24 +1,6 @@
 // 每份示例依原顺序对齐实际行和中文注释。空白行由读取器保留。
 type ExplainedLine = readonly [expected: string | RegExp, note: string];
 const examples: Record<string, ExplainedLine[][]> = {
-  "lab node labs/ch01/pi-evidence.mjs summary": [
-    [
-      ["Pi CLI 1.5.0 · MiniMax-M3.1-Flash · 2026-12-02 01:46:42 UTC+8。以下为保存的那次运行。", "这份记录来自官方 Pi 命令行。时间按 UTC+8 展示，模型名可在请求和返回的 SSE 数据中分别核对。"],
-    ],
-    [
-      ["read · toolCallId=call_01a232b74bde721796ad2c95 · isError=false", "这是 Pi 的工具结果。调用 ID 用于和模型回复配对，isError=false 表示此次读取成功。"],
-      ["# Pi", "文件第 13 行是 Markdown 一级标题，井号也是磁盘上实际读到的字符。"],
-      ["Pi is a minimal, extensible agent harness that you can make your own.", "这是 Pi 项目 README 第 15 行，原文把 Pi 描述为可按需定制的 agent harness。"],
-      ["[192 more lines in file. Use offset=16 to continue.]", "read 增加的续读提示指出还剩 192 行，下一次可以从第 16 行开始。"],
-      ["最终助手正文", "以下内容来自同一进程的最后一条助手消息。"],
-      ["读取到的内容（README.md 第 13–15 行）：", "模型先说明来源和实际读到的行范围。"],
-      ["```", "这是模型正文里的 Markdown 代码围栏，代表引用内容的开始。"],
-      ["# Pi", "模型在回复里引用了刚刚读到的标题。"],
-      ["Pi is a minimal, extensible agent harness that you can make your own.", "模型在回复里引用了文件原句，可以向上和工具输出逐字对照。"],
-      ["```", "这行反引号结束模型正文中的引用。"],
-      ["**一句话说明：** Pi 是一个极简且可扩展的智能体（Agent）运行框架，你可以基于它自行定制打造属于自己的版本。", "模型根据文件内容给出这次提问要求的中文解释。"],
-    ],
-  ],
   "lab node labs/ch01/pi-evidence.mjs wire": [
     [
       ["实际 HTTP 请求体与 SSE 响应的字段摘录。块序号按每轮收到的 JSON 数据从 1 计，[DONE] 单列。", "每轮 SSE 块从 1 重新计数。[DONE] 是流的终止标记，单独记录在 doneMarker 字段。"],
@@ -69,7 +51,6 @@ const examples: Record<string, ExplainedLine[][]> = {
 };
 
 const commands: Record<string, string> = {
-  "node labs/ch01/pi-evidence.mjs summary": "读取同一次官方 Pi 运行的 HTTP 请求与原生事件，核对每轮停止原因、read 的返回内容和最后一条助手消息。",
   "node labs/ch01/pi-evidence.mjs wire": "从两次 HTTP 往返的公开数据中取出 SSE 工具增量和第二次请求的工具结果。第一次响应的分片、ID 和实参都可以在录制中查到。",
   "node labs/ch07/pi-session-evidence.mjs": "对照会话 JSONL 和另一个官方 Pi 进程的 RPC 回执，验证树中条目的父子关系、恢复出的消息以及工具调用 ID。",
 };
